@@ -1,0 +1,4 @@
+/.quarz/
+/doc/
+# This machine's [patch] (Quarz's docs/10 §2), never committed.
+/Cog.local.toml
