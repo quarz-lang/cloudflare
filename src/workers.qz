@@ -94,23 +94,28 @@ module Workers
   # ```
   #
   # Typed wrappers for the bindings are to come; until then they are
-  # reached through [JS::Value]. A value read from it, as any JS value of
-  # an I/O object, is usable only within its request.
+  # reached through [JS::Value]. The promises and streams a binding's
+  # calls give are the request's I/O, usable only within it.
   #
   # Outside an event ([JS.in_event?]), or in one that [Workers.serve] is
   # not serving (a program calling [JS.serve] itself), it raises [Error].
   def self.env -> JS::Value
     in_event!("Cloudflare::Workers.env")
     env = EVENT_ENV.value
-    raise Error.new("Cloudflare::Workers.env in an event Cloudflare::Workers.serve is not serving") if env.nil?
+    if env.nil? || env.undefined?
+      # (An event without an env comes only from JS calling the glue's
+      # `fetch` without one, never from the runtime.)
+      raise Error.new("Cloudflare::Workers.env in an event Cloudflare::Workers.serve is not serving, or without an env")
+    end
     env
   end
 
   # Starts `block` after the response, in the event's after-scope (the
   # runtime's `ctx.waitUntil`, through [JS.wait_until]): the event ends
   # when it has, within the runtime's limits (30 s after the response in
-  # production). It sees the event's [Task::Local] bindings, and
-  # [Workers.env].
+  # production; past them the instance is dropped and the block cut off,
+  # its `ensure` clauses perhaps not run). It sees the [Task::Local]
+  # bindings of its caller at the call, and [Workers.env].
   #
   # ```quarz no_run
   # Cloudflare::Workers.wait_until { STDOUT.puts "after the response" }

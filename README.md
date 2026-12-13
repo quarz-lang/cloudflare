@@ -31,4 +31,11 @@ compatibility_date = "2026-12-01"
 GREETING = "hello"
 ```
 
-The glue's settings (the pool of instances, the request timeout, its memory limit) are variables of the same `[vars]`: Quarz's docs/04 lists them.
+The program's `Cog.toml` names the cog:
+
+```toml
+[dependencies]
+Cloudflare = { git = "https://github.com/quarz-lang/cloudflare", branch = "main" }
+```
+
+The glue's settings (the pool's size, how long a request waits for a free instance, the request timeout, the memory above which an idle instance is dropped) are variables of the same `[vars]`, listed in [Quarz's docs/04](https://github.com/quarz-lang/quarz/blob/main/docs/04-concurrency.md).

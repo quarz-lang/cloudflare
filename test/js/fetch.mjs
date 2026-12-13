@@ -185,8 +185,9 @@ for (const r of requests) {
   }
   for (const c of res.headers.getSetCookie()) console.log(`  set-cookie: ${utf8(c)}`);
   console.log(`  ${printable}`);
-  // (The request's waitUntil work before the next request, as the
-  // event ends when it has: what it prints comes after the response.)
+  // (The request's waitUntil work before the next request, so that what
+  // it prints has one place in the output. workerd does not wait: a
+  // request then goes to another instance, which test/workerd covers.)
   await Promise.allSettled(kept.splice(0));
 }
 await Promise.allSettled(kept);
