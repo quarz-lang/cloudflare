@@ -391,3 +391,13 @@ GET https://example.com/sub?path=length&show=1
   200
   content-type: text/plain; charset=utf-8
   "200 https://upstream.test/length via GET cookies=[] x-up=\"1\" body=\"hello\" ce=nil cl=\"5\""
+  upstream: GET /gzip-upper ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=gzip-upper&show=1
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/gzip-upper via GET cookies=[] x-up=nil body=\"\\u001F\\u008B\" ce=\"GZIP\" cl=\"2\""
+  upstream: HEAD /gzip ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=gzip&show=1&method=HEAD
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/gzip via HEAD cookies=[] x-up=\"1\" body=\"\" ce=\"gzip\" cl=\"25\""

@@ -81,5 +81,7 @@
   {"url": "https://example.com/sub?path=sync-throw"},
   {"url": "https://example.com/sub?path=body-error"},
   {"url": "https://example.com/sub?path=gzip&show=1"},
-  {"url": "https://example.com/sub?path=length&show=1"}
+  {"url": "https://example.com/sub?path=length&show=1"},
+  {"url": "https://example.com/sub?path=gzip-upper&show=1"},
+  {"url": "https://example.com/sub?path=gzip&show=1&method=HEAD"}
 ]

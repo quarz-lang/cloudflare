@@ -137,6 +137,10 @@ const upstream = async (url, init) => {
   if (path === "/refuse") throw new TypeError("Invalid header name.");
   if (path === "/throw") throw new RangeError("odd");
   if (path === "/length") return respond("hello", { headers: { "content-length": "5", "x-up": "1" } });
+  if (path === "/gzip-upper") {
+    // (Left encoded by workerd: only an exact `gzip` or `br` is decoded.)
+    return respond("\x1f\x8b", { headers: { "content-encoding": "GZIP", "content-length": "2" } });
+  }
   if (path === "/gzip") {
     // (Decoded, as workerd's fetch does, with the encoded body's fields.)
     return respond("hello", { headers: { "content-encoding": "gzip", "content-length": "25", "x-up": "1" } });

@@ -295,10 +295,12 @@ module Workers
   #   WebSocket handshake), as do a negative `max_redirects` or
   #   `max_body_bytes`, and a request header the runtime's `Headers`
   #   refuses.
-  # - A response the runtime has decoded (`Content-Encoding` gzip or br:
-  #   in production Cloudflare asks for one) comes without its
-  #   `Content-Encoding` and `Content-Length`, which describe the encoded
-  #   body; `max_body_bytes` counts the decoded bytes.
+  # - A response the runtime has decoded (`Content-Encoding` exactly
+  #   `gzip` or `br`: in production Cloudflare asks for one) comes without
+  #   its `Content-Encoding` and `Content-Length`, which describe the
+  #   encoded body; `max_body_bytes` counts the decoded bytes. Another
+  #   coding (`GZIP`, `deflate`) comes as sent, its body encoded, as does
+  #   a HEAD's or a 304's.
   # - The response's headers are as the runtime gives them: values read
   #   as UTF-8 with U+FFFD for a byte that is not (where [HTTP::Client]
   #   raises [HTTP::Client::ProtocolError]), sorted by name, a repeated
@@ -311,8 +313,9 @@ module Workers
   #   `connect_timeout` and `read_timeout`.
   # - The errors are [HTTP::Client]'s, with the JS error as their cause:
   #   [HTTP::Client::ConnectError] when the runtime's `fetch` fails before
-  #   the response's headers (no connection, no such host) or the body's
-  #   read fails, [HTTP::Client::TimeoutError] when `timeout` passes,
+  #   the response's headers (no connection, no such host, and also a
+  #   response the runtime cannot parse, where [HTTP::Client] raises
+  #   [HTTP::Client::ProtocolError]) or the body's read fails, [HTTP::Client::TimeoutError] when `timeout` passes,
   #   [HTTP::Client::ResponseTooLarge] for a body past `max_body_bytes`,
   #   [HTTP::Client::ProtocolError] for a response header [HTTP::Headers]
   #   refuses (a control character, which the runtime passes on). A
@@ -440,7 +443,7 @@ module Workers
         end
         bytes = read_body(js, max_body_bytes)
         finished = true
-        return HTTP::Client::Response.new(status, "HTTP/1.1", decoded(headers), HTTP::Body.of(bytes), req.url, req)
+        return HTTP::Client::Response.new(status, "HTTP/1.1", decoded(headers, js), HTTP::Body.of(bytes), req.url, req)
       ensure
         controller.call("abort") unless finished
       end
@@ -448,11 +451,15 @@ module Workers
   end
 
   # `headers` without the fields that describe the encoded body when the
-  # runtime has decoded it (gzip or br, as its `fetch` does).
-  private def self.decoded(headers: HTTP::Headers) -> HTTP::Headers
+  # runtime has decoded it: as workerd's `fetch` does, a body (not a HEAD
+  # or a 304's) whose `Content-Encoding` is exactly `gzip` or `br`, case
+  # included (it leaves `GZIP` encoded), surrounding whitespace aside.
+  private def self.decoded(headers: HTTP::Headers, js: JS::Value) -> HTTP::Headers
     encoding = headers["content-encoding"]
     return headers if encoding.nil?
-    return headers unless ["gzip", "br"].include?(URI.ascii_downcase(encoding.strip))
+    return headers unless ["gzip", "br"].include?(encoding.strip)
+    body = js.get("body")
+    return headers if body.null? || body.undefined?
     headers.delete("content-encoding").delete("content-length")
   end
 
