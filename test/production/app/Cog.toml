@@ -1,0 +1,12 @@
+# The production probe Worker of test/production/: this checkout of the
+# cog, by the patch below.
+[cog]
+name = "cloudflare-production-probe"
+version = "0.0.0"
+module = "CloudflareProductionProbe"
+
+[dependencies]
+Cloudflare = { git = "https://github.com/quarz-lang/cloudflare", branch = "main" }
+
+[patch]
+Cloudflare = { path = "../../.." }

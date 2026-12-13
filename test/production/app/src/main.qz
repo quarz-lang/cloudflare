@@ -1,0 +1,110 @@
+# The production probe of quarz-lang/quarz#1681 §5: one route per
+# measurement that local workerd cannot make. Deployed by the maintainer
+# (test/production/README.md), driven by probe.sh, read with
+# `wrangler tail`. Every line it logs starts with "probe:".
+require "http"
+
+# This instance's requests so far, and its start.
+HITS = Atom.new(0)
+STARTED = Time.monotonic
+
+def log(line: String) -> Void
+  STDOUT.puts "probe: #{line}"
+  nil
+end
+
+def text(body: String) -> HTTP::Server::Response = HTTP::Server::Response.text(body)
+
+# A query parameter's first value.
+def param(req: HTTP::Server::Request, name: String) -> String?
+  values = req.query_params.fetch(name, nil)
+  values ? values.first : nil
+end
+
+def int_param(req: HTTP::Server::Request, name: String, default: Int) -> Int
+  v = param(req, name)
+  v ? v.to_i : default
+end
+
+app = HTTP.handler do |req|
+  n = HITS.update { |c| c + 1 }
+  case req.path
+  when "/await"
+    # (d): an idle instance entered again by each request. Sequential
+    # requests on one instance count on (1, 2, 3, ...), a new instance
+    # starts again at 1.
+    Task.sleep(20.ms)
+    text("hit #{n} up #{Time.monotonic - STARTED}")
+  when "/fetch"
+    # P1 with an internet subrequest, through Workers.fetch.
+    url = param(req, "url") || "https://example.com/"
+    begin
+      res = Cloudflare::Workers.fetch(url)
+      text("#{res.status} #{res.url} #{res.body.read_bytes.size} bytes")
+    rescue => e
+      text("#{e.class.name}: #{e.message}")
+    end
+  when "/after"
+    # P2's overrun: a wait_until block logging each second for `secs`
+    # (40 by default). The runtime's limit is 30 s after the response;
+    # the glue drops the instance at 35 s.
+    secs = int_param(req, "secs", 40)
+    Cloudflare::Workers.wait_until do
+      begin
+        secs.times do |i|
+          Task.sleep(1.second)
+          log("after #{i + 1} s")
+        end
+        log("after: done")
+      rescue Task::Cancelled
+        log("after: cancelled")
+        raise
+      end
+    end
+    text("queued #{secs} s")
+  when "/slow"
+    # P3: a handler running `secs` (10) seconds, logging each; probe.sh's
+    # client leaves after 1 s. An abort on the disconnect shows as
+    # "slow: cancelled at N s", its absence as "slow: done".
+    secs = int_param(req, "secs", 10)
+    begin
+      secs.times do |i|
+        Task.sleep(1.second)
+        log("slow #{i + 1} s")
+      end
+      log("slow: done")
+    rescue Task::Cancelled
+      log("slow: cancelled at #{Time.monotonic - STARTED}")
+      raise
+    end
+    text("slow done")
+  when "/clock"
+    # P4: the clock across a 30 ms busy loop and across a subrequest. In
+    # production workerd freezes it during a request: the busy loop's
+    # delta is 0, the subrequest's is not.
+    t0 = Time.monotonic
+    w0 = Time.now
+    turns = 0
+    until Time.monotonic - t0 >= 30.ms || turns >= 50_000_000
+      turns += 1
+    end
+    busy = Time.monotonic - t0
+    t1 = Time.monotonic
+    Cloudflare::Workers.fetch(param(req, "url") || "https://example.com/")
+    io = Time.monotonic - t1
+    text("busy #{busy} (#{turns} turns) io #{io} wall #{Time.now - w0}")
+  when "/park"
+    # Memory under N concurrent parked requests: each waits `ms` (5000).
+    Task.sleep(int_param(req, "ms", 5000).ms)
+    text("parked hit #{n}")
+  when "/leave"
+    # Churn: a task left running makes the instance single-use (the glue
+    # logs "an instance was not reused"); N of these in a row.
+    Task.spawn { Task.sleep(10.minutes) }
+    text("left hit #{n}")
+  else
+    text("routes: /await /fetch?url= /after?secs= /slow?secs= /clock /park?ms= /leave")
+  end
+end
+
+Cloudflare::Workers.serve(app)
