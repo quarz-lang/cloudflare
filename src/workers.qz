@@ -332,11 +332,10 @@ module Workers
     nil
   end
 
-  # Raises [Error] outside an event. (The bridge's after-scope is bound
-  # for a handler's task and those it spawns, and only there: the test
-  # [JS.wait_until] makes.)
+  # Raises [Error] outside an event ([JS.in_event?], the test
+  # [JS.wait_until] makes).
   private def self.in_event!(what: String)
-    return nil if JS::AFTER_SCOPE.value
+    return nil if JS.in_event?
     raise Error.new("#{what} outside an event: the runtime's I/O belongs to a request")
   end
 
