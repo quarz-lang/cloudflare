@@ -26,5 +26,10 @@
   {"url": "https://example.com/bad-error-status"},
   {"url": "https://example.com/stream"},
   {"method": "HEAD", "url": "https://example.com/echo"},
-  {"method": "HEAD", "url": "https://example.com/no-content-length"}
+  {"method": "HEAD", "url": "https://example.com/no-content-length"},
+  {"method": "HEAD", "url": "https://example.com/stream"},
+  {"url": "https://example.com/stream-big"},
+  {"url": "https://example.com/text-big"},
+  {"url": "https://example.com/stream-stall"},
+  {"url": "https://example.com/stream-raises"}
 ]

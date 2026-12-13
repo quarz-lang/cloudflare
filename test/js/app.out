@@ -103,10 +103,9 @@ GET https://example.com/bad-header
 GET https://example.com/bad-error-status
   500
   ""
-on_error: NotImplementedError: a streamed response body (/stream)
 GET https://example.com/stream
-  500
-  ""
+  200
+  "xy"
 HEAD https://example.com/echo
   200
   content-length: 64
@@ -114,4 +113,23 @@ HEAD https://example.com/echo
   ""
 HEAD https://example.com/no-content-length
   204
+  ""
+HEAD https://example.com/stream
+  200
+  ""
+on_error: HTTP::BodyWriter::TooLarge: the body is over 256 bytes (/stream-big)
+GET https://example.com/stream-big
+  500
+  ""
+on_error: HTTP::BodyWriter::TooLarge: the body is over 256 bytes (/text-big)
+GET https://example.com/text-big
+  500
+  ""
+on_error: Task::Timeout: timed out (/stream-stall)
+GET https://example.com/stream-stall
+  500
+  ""
+on_error: ArgumentError: stream broke (/stream-raises)
+GET https://example.com/stream-raises
+  500
   ""

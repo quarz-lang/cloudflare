@@ -49,13 +49,19 @@ module Workers
   #   included), their values as UTF-8, but for the framing, which is the
   #   runtime's (`Content-Length` is kept, or given, for HEAD and 304, as
   #   [HTTP::Server] does); 101, 204, 205 and 304 have no body.
-  # - The handler's errors are answered as [HTTP::Server] answers them: an
-  #   [HTTP::Error] with its status, another exception with a bare 500,
-  #   reported to `on_error` (or to STDERR without it), as is an invalid
-  #   status or header, and a response that cannot be sent.
+  # - The response's body is sent whole ([HTTP::Content#to_bytes]): a
+  #   [HTTP::Content::Stream]'s procedure runs to its end first, so
+  #   server-sent events do not stream. A body past `max_response_bytes`,
+  #   or a Stream that waits longer than `write_timeout` for its next
+  #   write (stricter than [HTTP::Server], which leaves that unbounded),
+  #   gives a bare 500, reported.
+  # - The handler's errors are answered as [HTTP::Server] answers them
+  #   ([HTTP::Server.handle]): an [HTTP::Error] with its status, another
+  #   exception with a bare 500, reported to `on_error` (or to STDERR
+  #   without it), as is an invalid status or header, and a response that
+  #   cannot be sent.
   #
-  # `max_response_bytes` and `write_timeout` are for a [HTTP::Content::Stream]
-  # body, which is not sent yet (it answers 500). [HTTP::Server::Request#client_ip]
+  # [HTTP::Server::Request#client_ip]
   # is taken from `CF-Connecting-IP` whoever sent the request: through a
   # service binding, the calling Worker sets it.
   #
@@ -73,64 +79,34 @@ module Workers
   data Options = (max_body_bytes: Int, max_response_bytes: Int, write_timeout: Duration,
                   on_error: (shareable (Exception, HTTP::Server::Request?) -> Void)?)
 
-  # The JS `Response` to the JS `Request` `js`.
+  # :nodoc:
+  # What names this cog in what goes to STDERR.
+  SOURCE = "Cloudflare::Workers"
+
+  # The JS `Response` to the JS `Request` `js`: the handler's answer as
+  # [HTTP::Server.handle] gives it, as [HTTP::Server] does.
   private def self.answer(handler: HTTP::Handler, options: Options, js: JS::Value) -> JS::Value
     req = begin
       request_of(js, options.max_body_bytes)
     rescue HTTP::Error => e
-      return to_js(refusal(e))
+      refused = e.response
+      return to_js(refused, body_bytes(refused, options))
     rescue StandardError => e
       # (The request could not be read: its body's stream failed, the
       # client gone.)
-      report(options, e, nil)
+      HTTP::Server.report(e, nil, on_error: options.on_error, source: SOURCE)
       return to_js(HTTP::Server::Response.empty(500))
     end
-    res = begin
-      handler.call(req)
-    rescue HTTP::Error => e
-      refusal(e)
-    rescue StandardError, SystemStackError, NoMemoryError => e
-      report(options, e, req)
-      HTTP::Server::Response.empty(500)
-    end
-    unless HTTP.valid_status?(res.status)
-      report(options, ArgumentError.new("invalid response status #{res.status}"), req)
-      res = HTTP::Server::Response.empty(500)
-    end
-    unless HTTP.valid_headers?(res.headers)
-      report(options, ArgumentError.new("invalid response header (a control character or a bad name)"), req)
-      res = HTTP::Server::Response.empty(500)
-    end
+    res = HTTP::Server.handle(handler, req, on_error: options.on_error, source: SOURCE).response
+    head = req.method == "HEAD"
     begin
-      to_js(res, req.method == "HEAD")
+      to_js(res, head ? nil : body_bytes(res, options), head)
     rescue StandardError => e
-      # (What the response could not become: a body this cog cannot send
-      # yet, a header JS refused.)
-      report(options, e, req)
+      # (What the response could not become: a body past
+      # `max_response_bytes`, a Stream that stalled past `write_timeout`
+      # or raised, a header JS refused.)
+      HTTP::Server.report(e, req, on_error: options.on_error, source: SOURCE)
       to_js(HTTP::Server::Response.empty(500))
-    end
-  end
-
-  # The answer to an [HTTP::Error], as [HTTP::Server] gives it: its status
-  # and message (its reason when it has none).
-  private def self.refusal(e: HTTP::Error) -> HTTP::Server::Response
-    return HTTP::Server::Response.empty(500) unless HTTP.valid_status?(e.status)
-    HTTP::Server::Response.text(e.message.empty? ? HTTP.reason(e.status) : e.message, e.status)
-  end
-
-  # Reports `e` to `on_error`, or to STDERR, as [HTTP::Server] does.
-  private def self.report(options: Options, e: Exception, req: HTTP::Server::Request?)
-    cb = options.on_error
-    if cb
-      begin
-        cb.call(e, req)
-      rescue StandardError, SystemStackError, NoMemoryError => e2
-        STDERR.puts "Cloudflare::Workers: on_error raised #{e2.class.name}: #{e2.message}"
-      end
-    else
-      # The path as sent, without the query, which may carry a token.
-      where = req ? " (#{req.method} #{req.target.partition("?")[0]})" : ""
-      STDERR.puts "Cloudflare::Workers#{where}: #{e.class.name}: #{e.message}"
     end
   end
 
@@ -209,9 +185,10 @@ module Workers
   # refuses it: a control character but HTAB.
   CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
 
-  # The response as a JS `Response` (`head`: to a HEAD request). Its
-  # header values go as they are: the runtime writes them as UTF-8.
-  private def self.to_js(res: HTTP::Server::Response, head: Bool = false) -> JS::Value
+  # The response as a JS `Response`, with `body` (`head`: to a HEAD
+  # request). Its header values go as they are: the runtime writes them as
+  # UTF-8.
+  private def self.to_js(res: HTTP::Server::Response, body: Bytes? = nil, head: Bool = false) -> JS::Value
     headers = JS.global.get("Headers").construct
     s = res.status
     no_body = s == 101 || s == 204
@@ -238,24 +215,16 @@ module Workers
     end
     init = JS.object({"status" => s, "headers" => headers})
     # (No body for HEAD, as [HTTP::Server] sends none.)
-    JS.global.get("Response").construct(head ? nil : body_bytes(res), init)
+    JS.global.get("Response").construct(body, init)
   end
 
-  # The bytes of the response's body; nil for none, and for the statuses
-  # that have none (101, 204, 205, 304).
-  private def self.body_bytes(res: HTTP::Server::Response) -> Bytes?
+  # The bytes of the response's body, whole ([HTTP::Content#to_bytes]
+  # under `max_response_bytes` and `write_timeout`); nil for none, and for
+  # the statuses that have none (101, 204, 205, 304).
+  private def self.body_bytes(res: HTTP::Server::Response, options: Options) -> Bytes?
     s = res.status
     return nil if s == 101 || s == 204 || s == 205 || s == 304
-    case res.body
-    in HTTP::Content::Empty
-      nil
-    in HTTP::Content::Text(text)
-      text.to_bytes
-    in HTTP::Content::Binary(bytes)
-      bytes
-    in HTTP::Content::Stream
-      # (Waiting for a decision on how a Stream is collected.)
-      raise NotImplementedError.new("a streamed response body")
-    end
+    return nil if res.body.is_a?(HTTP::Content::Empty)
+    res.body.to_bytes(max_bytes: options.max_response_bytes, timeout: options.write_timeout)
   end
 end

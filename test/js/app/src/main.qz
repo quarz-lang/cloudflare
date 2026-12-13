@@ -41,7 +41,26 @@ app = HTTP.handler do |req|
   when "/bad-error-status"
     raise HTTP::Error.new(99, "not a status")
   when "/stream"
-    HTTP::Server::Response.new(200, HTTP::Headers.empty, HTTP::Content::Stream.new(->(w: HTTP::BodyWriter) { w.write("x") }))
+    HTTP::Server::Response.stream do |w|
+      w.write("x")
+      Task.sleep(10.ms)
+      w.write("y")
+    end
+  when "/stream-big"
+    HTTP::Server::Response.stream { |w| 3.times { w.write("0123456789" * 10) } }
+  when "/text-big"
+    HTTP::Server::Response.text("0123456789" * 30)
+  when "/stream-stall"
+    HTTP::Server::Response.stream do |w|
+      w.write("a")
+      Task.sleep(5.seconds)
+      w.write("b")
+    end
+  when "/stream-raises"
+    HTTP::Server::Response.stream do |w|
+      w.write("a")
+      raise ArgumentError.new("stream broke")
+    end
   when "/no-content-length"
     HTTP::Server::Response.empty(204).header("content-length", "5")
   when "/bad-status"
@@ -51,7 +70,7 @@ app = HTTP.handler do |req|
   end
 end
 
-Cloudflare::Workers.serve(app, max_body_bytes: 16,
+Cloudflare::Workers.serve(app, max_body_bytes: 16, max_response_bytes: 256, write_timeout: 200.ms,
                           on_error: ->(e: Exception, req: HTTP::Server::Request?) {
                             STDOUT.puts "on_error: #{e.class.name}: #{e.message} (#{req ? req.path : "-"})"
                           })
