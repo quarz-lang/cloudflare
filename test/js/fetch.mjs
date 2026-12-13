@@ -60,7 +60,7 @@ function utf8(value) {
 }
 // What workerd does with the bytes of a header value it reads.
 const lenient = (value) =>
-  new TextDecoder("utf-8").decode(Uint8Array.from(value, (c) => c.charCodeAt(0)));
+  new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(value, (c) => c.charCodeAt(0)));
 // And with a value it writes: its UTF-8 bytes, a character each here.
 const wire = (value) => String.fromCharCode(...new TextEncoder().encode(String(value)));
 globalThis.Headers = class extends Headers {

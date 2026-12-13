@@ -111,7 +111,7 @@ HEAD https://example.com/echo
   content-length: 64
   content-type: text/plain; charset=utf-8
   ""
-HEAD https://example.com/no-content-length
+HEAD https://example.com/no-content-with-length
   204
   ""
 HEAD https://example.com/stream
@@ -133,3 +133,22 @@ on_error: ArgumentError: stream broke (/stream-raises)
 GET https://example.com/stream-raises
   500
   ""
+HEAD https://example.com/not-modified-bare
+  304
+  ""
+HEAD https://example.com/reset-text
+  205
+  content-type: text/plain; charset=utf-8
+  ""
+HEAD https://example.com/stream-with-length
+  200
+  ""
+HEAD https://example.com/bad%FF
+  400
+  content-length: 18
+  content-type: text/plain; charset=utf-8
+  ""
+GET https://example.com/headers
+  200
+  content-type: text/plain; charset=utf-8
+  "x-u=\"﻿bom\" x-dup=[]"

@@ -26,10 +26,15 @@
   {"url": "https://example.com/bad-error-status"},
   {"url": "https://example.com/stream"},
   {"method": "HEAD", "url": "https://example.com/echo"},
-  {"method": "HEAD", "url": "https://example.com/no-content-length"},
+  {"method": "HEAD", "url": "https://example.com/no-content-with-length"},
   {"method": "HEAD", "url": "https://example.com/stream"},
   {"url": "https://example.com/stream-big"},
   {"url": "https://example.com/text-big"},
   {"url": "https://example.com/stream-stall"},
-  {"url": "https://example.com/stream-raises"}
+  {"url": "https://example.com/stream-raises"},
+  {"method": "HEAD", "url": "https://example.com/not-modified-bare"},
+  {"method": "HEAD", "url": "https://example.com/reset-text"},
+  {"method": "HEAD", "url": "https://example.com/stream-with-length"},
+  {"method": "HEAD", "url": "https://example.com/bad%FF"},
+  {"url": "https://example.com/headers", "headers": [["X-U", "ï»¿bom"]]}
 ]

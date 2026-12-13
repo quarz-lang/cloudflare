@@ -54,7 +54,8 @@ module Workers
   #   server-sent events do not stream. A body past `max_response_bytes`,
   #   or a Stream that waits longer than `write_timeout` for its next
   #   write (stricter than [HTTP::Server], which leaves that unbounded),
-  #   gives a bare 500, reported.
+  #   gives a bare 500, reported. (HEAD does not run a Stream nor check
+  #   the limit: it answers with the body's length.)
   # - The handler's errors are answered as [HTTP::Server] answers them
   #   ([HTTP::Server.handle]): an [HTTP::Error] with its status, another
   #   exception with a bare 500, reported to `on_error` (or to STDERR
@@ -90,7 +91,15 @@ module Workers
       request_of(js, options.max_body_bytes)
     rescue HTTP::Error => e
       refused = e.response
-      return to_js(refused, body_bytes(refused, options))
+      # (Its text whole, whatever `max_response_bytes`: a refusal is
+      # this cog's, not the handler's.)
+      text = case refused.body
+             in HTTP::Content::Text(text:) then text.to_bytes
+             in HTTP::Content::Empty then nil
+             in HTTP::Content::Binary(bytes:) then bytes
+             in HTTP::Content::Stream then nil
+             end
+      return to_js(refused, text, js.get("method").as_string == "HEAD")
     rescue StandardError => e
       # (The request could not be read: its body's stream failed, the
       # client gone.)
@@ -101,8 +110,9 @@ module Workers
     head = req.method == "HEAD"
     begin
       to_js(res, head ? nil : body_bytes(res, options), head)
-    rescue StandardError => e
-      # (What the response could not become: a body past
+    rescue StandardError, SystemStackError, NoMemoryError => e
+      # (As [HTTP::Server.handle] catches them from a handler.) (What the
+      # response could not become: a body past
       # `max_response_bytes`, a Stream that stalled past `write_timeout`
       # or raised, a header JS refused.)
       HTTP::Server.report(e, req, on_error: options.on_error, source: SOURCE)
@@ -182,7 +192,8 @@ module Workers
 
   # :nodoc:
   # What a request header's value may not hold, as [HTTP::Server]
-  # refuses it: a control character but HTAB.
+  # refuses it: a control character but HTAB. (A copy of std's
+  # `HTTP::CONTROL`, which is :nodoc:.)
   CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
 
   # The response as a JS `Response`, with `body` (`head`: to a HEAD
@@ -194,9 +205,11 @@ module Workers
     no_body = s == 101 || s == 204
     # (As [HTTP::Server]'s `response_head`: a Content-Length stays only
     # where no body follows it, saying what the GET would send (HEAD,
-    # 304), and never on a status that has no body. For HEAD without
-    # one, the body's own; the runtime frames every other.)
-    keep_length = (head || s == 304) && !no_body
+    # 304), and never on a status that has no body, nor on a Stream. For
+    # HEAD without one, the body's own, but for a 304, which has none of
+    # its own, and a 205, which this cog sends without its body; the
+    # runtime frames every other.)
+    keep_length = (head || s == 304) && !no_body && !res.body.is_a?(HTTP::Content::Stream)
     length = keep_length ? res.headers["content-length"] : nil
     res.headers.entries.each do |f|
       next if FRAMING.include?(f.name) || f.name == "content-length"
@@ -204,7 +217,7 @@ module Workers
     end
     if length
       headers.call("append", "content-length", length)
-    elsif head && !no_body
+    elsif head && !no_body && s != 304 && s != 205
       own = case res.body
             in HTTP::Content::Empty then 0
             in HTTP::Content::Text(text:) then text.bytesize
@@ -215,7 +228,7 @@ module Workers
     end
     init = JS.object({"status" => s, "headers" => headers})
     # (No body for HEAD, as [HTTP::Server] sends none.)
-    JS.global.get("Response").construct(body, init)
+    JS.global.get("Response").construct(head ? nil : body, init)
   end
 
   # The bytes of the response's body, whole ([HTTP::Content#to_bytes]

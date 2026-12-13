@@ -61,8 +61,14 @@ app = HTTP.handler do |req|
       w.write("a")
       raise ArgumentError.new("stream broke")
     end
-  when "/no-content-length"
+  when "/no-content-with-length"
     HTTP::Server::Response.empty(204).header("content-length", "5")
+  when "/not-modified-bare"
+    HTTP::Server::Response.empty(304)
+  when "/reset-text"
+    HTTP::Server::Response.text("dropped", 205)
+  when "/stream-with-length"
+    HTTP::Server::Response.stream { |w| w.write("abc") }.header("content-length", "3")
   when "/bad-status"
     HTTP::Server::Response.new(99, HTTP::Headers.empty, HTTP::Content::Empty)
   else
