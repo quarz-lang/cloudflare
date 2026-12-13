@@ -251,3 +251,38 @@ GET https://example.com/sub?path=missing
   200
   content-type: text/plain; charset=utf-8
   "404 https://upstream.test/missing via GET cookies=[] x-up=nil body=\"not found\""
+  upstream: GET /ctl ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /ctl
+GET https://example.com/sub?path=ctl
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ProtocolError: a response header the client refuses: invalid header value for x-ctl (a control character) (cause ArgumentError)"
+  upstream: GET /two-locations ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /two-locations
+GET https://example.com/sub?path=two-locations
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::RedirectError: cannot follow Location \"/a, /b\": a URL with whitespace or a control character: \"https://upstream.test/a, /b\" (cause ArgumentError)"
+  upstream: GET /slow-body ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /slow-body
+GET https://example.com/sub?path=slow-body&timeout_ms=100
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::TimeoutError: the subrequest took longer than 100ms (cause Task::Timeout)"
+GET https://example.com/sub?path=ok&body=x
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a GET request with a body"
+GET https://example.com/sub?path=ok&method=HEAD&body=
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a HEAD request with a body"
+GET https://example.com/sub?path=ok&method=trace
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a trace request"
+  upstream: HEAD /ok ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=ok&method=HEAD
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via HEAD cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"\""

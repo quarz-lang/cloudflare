@@ -268,10 +268,24 @@ module Workers
   #   them itself.
   # - A response that is not 2xx is a value
   #   ([HTTP::Client::Response#ensure_success] raises for it).
+  #
+  # Where the runtime differs from [HTTP::Client]:
+  # - It sends no `CONNECT`, `TRACE` or `TRACK` request, and no `GET` or
+  #   `HEAD` with a body (even an empty one): those raise [ArgumentError]
+  #   here, before anything is sent.
+  # - The response's headers are as the runtime gives them: values read
+  #   as UTF-8 with U+FFFD for a byte that is not (where [HTTP::Client]
+  #   raises [HTTP::Client::ProtocolError]), sorted by name, a repeated
+  #   field joined into one value but `Set-Cookie`, which stays one field
+  #   each. So two `Location` fields come as one, which raises
+  #   [HTTP::Client::RedirectError] where [HTTP::Client] follows the first.
+  # - `timeout` bounds the whole call, body included; without it the
+  #   call is bounded by the request's (the glue's `QUARZ_REQUEST_TIMEOUT`),
+  #   not by [HTTP::Client]'s `connect_timeout` and `read_timeout`.
   # - The errors are [HTTP::Client]'s, with the JS error as their cause:
   #   [HTTP::Client::ConnectError] when the runtime's `fetch` fails (no
   #   connection, a refused request), [HTTP::Client::TimeoutError] when
-  #   `timeout` passes (for the whole call, redirects and body included),
+  #   `timeout` passes,
   #   [HTTP::Client::ResponseTooLarge] for a body past `max_body_bytes`,
   #   [HTTP::Client::Error] for anything else the runtime throws.
   #
@@ -290,6 +304,15 @@ module Workers
               in Nil then HTTP::Content::Empty
               end
     req = HTTP::Client::Request.new(method, url, headers: headers, body: content)
+    # (What the runtime's `fetch` refuses, as JS's `Request` does, method
+    # names case-insensitively: refused here, not made a ConnectError.)
+    upper = method.upcase
+    if FORBIDDEN_METHODS.include?(upper)
+      raise ArgumentError.new("the runtime does not send a #{method} request")
+    end
+    if (upper == "GET" || upper == "HEAD") && !body.nil?
+      raise ArgumentError.new("the runtime does not send a #{method} request with a body")
+    end
     in_event!("Cloudflare::Workers.fetch")
     return follow(req, max_redirects, max_body_bytes) if timeout.nil?
     begin
@@ -298,6 +321,10 @@ module Workers
       raise HTTP::Client::TimeoutError.new("the subrequest took longer than #{timeout}")
     end
   end
+
+  # :nodoc:
+  # The methods JS's `fetch` refuses.
+  FORBIDDEN_METHODS = ["CONNECT", "TRACE", "TRACK"]
 
   # Raises [Error] outside an event. (The bridge's after-scope is bound
   # for a handler's task and those it spawns, and only there: the test
@@ -313,23 +340,30 @@ module Workers
     count = 0
     loop do
       js, controller = round_trip(req)
-      status = js.get("status").as_int
-      if HTTP::Client::Request.redirect_status?(status) && max_redirects > 0
-        location = js.get("headers").call("get", "location")
-        unless location.null?
-          headers = response_headers_of(js.get("headers"))
-          # (Its body is not read: its request aborted.)
-          controller.call("abort")
-          if count >= max_redirects
-            raise HTTP::Client::TooManyRedirects.new(status, headers, req.url, max_redirects)
+      # (Whatever ends this round trip before its body was read to the end
+      # aborts its request: a redirect, a header refused, a body past the
+      # limit, a cancellation.)
+      finished = false
+      begin
+        status = js.get("status").as_int
+        headers = response_headers_of(js.get("headers"))
+        if HTTP::Client::Request.redirect_status?(status) && max_redirects > 0
+          location = js.get("headers").call("get", "location")
+          unless location.null?
+            if count >= max_redirects
+              raise HTTP::Client::TooManyRedirects.new(status, headers, req.url, max_redirects)
+            end
+            req = req.redirected(status, location.as_string)
+            count += 1
+            next
           end
-          req = req.redirected(status, location.as_string)
-          count += 1
-          next
         end
+        bytes = read_body(js, max_body_bytes)
+        finished = true
+        return HTTP::Client::Response.new(status, "HTTP/1.1", headers, HTTP::Body.of(bytes), req.url, req)
+      ensure
+        controller.call("abort") unless finished
       end
-      return HTTP::Client::Response.new(status, "HTTP/1.1", response_headers_of(js.get("headers")),
-                                         HTTP::Body.of(read_body(js, controller, max_body_bytes)), req.url, req)
     end
   end
 
@@ -376,39 +410,30 @@ module Workers
     case e.js_name
     when "TypeError"
       HTTP::Client::ConnectError.new("the subrequest failed: #{e.message}")
-    when "AbortError"
-      HTTP::Client::TimeoutError.new("the subrequest was aborted: #{e.message}")
     else
       HTTP::Client::Error.new("the subrequest failed: #{e.message}")
     end
   end
 
   # The response's body, read whole: [HTTP::Client::ResponseTooLarge] past
-  # `max`, the request aborted then (and when this is cancelled while
-  # reading).
-  private def self.read_body(js: JS::Value, controller: JS::Value, max: Int) -> Bytes
+  # `max` (the caller aborts the request).
+  private def self.read_body(js: JS::Value, max: Int) -> Bytes
     stream = js.get("body")
     return Bytes.new if stream.null? || stream.undefined?
     reader = stream.call("getReader")
     out = Bytes::Builder.new
-    done = false
-    begin
-      loop do
-        chunk = begin
-          reader.call("read").await
-        rescue JS::Error => e
-          raise failure(e)
-        end
-        break if chunk.get("done").as_bool
-        piece = chunk.get("value").as_bytes
-        if out.size + piece.size > max
-          raise HTTP::Client::ResponseTooLarge.new("the response's body is over #{max} bytes")
-        end
-        out << piece
+    loop do
+      chunk = begin
+        reader.call("read").await
+      rescue JS::Error => e
+        raise failure(e)
       end
-      done = true
-    ensure
-      controller.call("abort") unless done
+      break if chunk.get("done").as_bool
+      piece = chunk.get("value").as_bytes
+      if out.size + piece.size > max
+        raise HTTP::Client::ResponseTooLarge.new("the response's body is over #{max} bytes")
+      end
+      out << piece
     end
     out.to_bytes
   end

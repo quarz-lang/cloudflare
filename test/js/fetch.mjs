@@ -69,40 +69,62 @@ globalThis.Headers = class extends Headers {
 };
 // The upstream of Cloudflare::Workers.fetch: the runtime's `fetch`
 // stubbed, for `https://upstream.test/...` only, each call printed (with
-// an abort of its signal).
+// an abort of its signal). As workerd's, it refuses a GET or HEAD with a
+// body and the methods JS forbids, gives no body to HEAD, and joins a
+// repeated field but Set-Cookie (Node's Headers does that).
 const upstreamLog = (line) => console.log(`  upstream: ${line}`);
 globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url);
   if (u.host !== "upstream.test") throw new TypeError(`no stub for ${url}`);
+  const method = String(init.method ?? "GET").toUpperCase();
+  if (["CONNECT", "TRACE", "TRACK"].includes(method)) throw new TypeError("Invalid HTTP method string");
+  if ((method === "GET" || method === "HEAD") && init.body !== undefined) {
+    throw new TypeError("Request with a GET or HEAD method cannot have a body.");
+  }
   const headers = new Headers(init.headers);
   const body = init.body === undefined ? "" : ` body=${new TextDecoder().decode(init.body)}`;
   upstreamLog(`${init.method} ${u.pathname} ua=${utf8(headers.get("user-agent"))} ` +
               `redirect=${init.redirect}${body}`);
   init.signal?.addEventListener("abort", () => upstreamLog(`aborted ${u.pathname}`));
   const path = u.pathname;
+  const respond = (body, options) => new Response(method === "HEAD" ? null : body, options);
   const redirect = (status, location) =>
     new Response(null, { status, headers: location ? { location } : {} });
   if (path === "/ok") {
-    return new Response("hello", { headers: [["x-up", "1"], ["set-cookie", "a=1"], ["set-cookie", "b=2"]] });
+    return respond("hello", { headers: [["x-up", "1"], ["set-cookie", "a=1"], ["set-cookie", "b=2"]] });
   }
   const hops = path.match(/^\/redirect\/(\d+)$/);
   if (hops) {
     const n = Number(hops[1]);
-    return n > 0 ? redirect(302, `/redirect/${n - 1}`) : new Response("landed");
+    return n > 0 ? redirect(302, `/redirect/${n - 1}`) : respond("landed");
   }
   if (path === "/see-other") return redirect(303, "/echo");
   if (path === "/temporary") return redirect(307, "/echo");
-  if (path === "/echo") return new Response(`${init.method}${body}`);
+  if (path === "/echo") return respond(`${init.method}${body}`);
   if (path === "/bad-location") return redirect(302, "ftp://elsewhere/");
   if (path === "/no-location") return redirect(302, null);
-  if (path === "/big") return new Response("x".repeat(100));
+  if (path === "/big") return respond("x".repeat(100));
   if (path === "/slow") {
     return new Promise((_, reject) =>
       init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
   }
+  if (path === "/ctl") return respond("x", { headers: { "x-ctl": "a\u0001b" } });
+  if (path === "/two-locations") {
+    return new Response(null, { status: 302, headers: [["location", "/a"], ["location", "/b"]] });
+  }
+  if (path === "/slow-body") {
+    // (A first chunk, then nothing until the request is aborted.)
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("a"));
+        init.signal.addEventListener("abort", () => controller.error(new DOMException("aborted", "AbortError")));
+      },
+    });
+    return new Response(stream);
+  }
   if (path === "/fail") throw new TypeError("fetch failed");
   if (path === "/throw") throw new RangeError("odd");
-  return new Response("not found", { status: 404 });
+  return respond("not found", { status: 404 });
 };
 // The request as workerd gives it: its headers read as UTF-8.
 function workerdRequest(req) {

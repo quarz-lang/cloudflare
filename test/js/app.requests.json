@@ -52,5 +52,12 @@
   {"url": "https://example.com/sub?path=slow&timeout_ms=50"},
   {"url": "https://example.com/sub?path=fail"},
   {"url": "https://example.com/sub?path=throw"},
-  {"url": "https://example.com/sub?path=missing"}
+  {"url": "https://example.com/sub?path=missing"},
+  {"url": "https://example.com/sub?path=ctl"},
+  {"url": "https://example.com/sub?path=two-locations"},
+  {"url": "https://example.com/sub?path=slow-body&timeout_ms=100"},
+  {"url": "https://example.com/sub?path=ok&body=x"},
+  {"url": "https://example.com/sub?path=ok&method=HEAD&body="},
+  {"url": "https://example.com/sub?path=ok&method=trace"},
+  {"url": "https://example.com/sub?path=ok&method=HEAD"}
 ]
