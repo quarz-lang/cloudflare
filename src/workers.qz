@@ -266,6 +266,10 @@ module Workers
   #   gives the redirect itself); a Location it cannot follow raises
   #   [HTTP::Client::RedirectError]. The runtime is asked not to follow
   #   them itself.
+  # - Only [HTTP::Client::Request#redirected] is shared with
+  #   [HTTP::Client]: the loop's control (when to follow, the count) and
+  #   the default `User-Agent` are copies of [HTTP::Client]'s (the
+  #   maintainer's decision, #1681).
   # - A response that is not 2xx is a value
   #   ([HTTP::Client::Response#ensure_success] raises for it).
   #
@@ -274,6 +278,10 @@ module Workers
   #   `HEAD` with a body (even an empty one): those raise [ArgumentError]
   #   here, before anything is sent, and a redirect that would make one
   #   [HTTP::Client::RedirectError] (the maintainer's decision, #1681).
+  #   A method token it does not know (`FOO`) is refused by the runtime
+  #   itself, an [HTTP::Client::ConnectError]; one it knows goes out in
+  #   capitals (`patch` as `PATCH`), while the response's `request` keeps
+  #   it as given.
   # - The response's headers are as the runtime gives them: values read
   #   as UTF-8 with U+FFFD for a byte that is not (where [HTTP::Client]
   #   raises [HTTP::Client::ProtocolError]), sorted by name, a repeated
@@ -281,13 +289,16 @@ module Workers
   #   each. So two `Location` fields come as one, which raises
   #   [HTTP::Client::RedirectError] where [HTTP::Client] follows the first.
   # - `timeout` bounds the whole call, body included; without it the
-  #   call is bounded by the request's (the glue's `QUARZ_REQUEST_TIMEOUT`),
-  #   not by [HTTP::Client]'s `connect_timeout` and `read_timeout`.
+  #   call is bounded by the request's (the glue's `QUARZ_REQUEST_TIMEOUT`,
+  #   unbounded when it is `off`), not by [HTTP::Client]'s
+  #   `connect_timeout` and `read_timeout`.
   # - The errors are [HTTP::Client]'s, with the JS error as their cause:
   #   [HTTP::Client::ConnectError] when the runtime's `fetch` fails (no
   #   connection, a refused request), [HTTP::Client::TimeoutError] when
   #   `timeout` passes,
   #   [HTTP::Client::ResponseTooLarge] for a body past `max_body_bytes`,
+  #   [HTTP::Client::ProtocolError] for a response header [HTTP::Headers]
+  #   refuses (a control character, which the runtime passes on),
   #   [HTTP::Client::Error] for anything else the runtime throws.
   #
   # Cancelled, or out of time, it aborts the runtime's `fetch` (an

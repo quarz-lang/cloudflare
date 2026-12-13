@@ -286,3 +286,12 @@ GET https://example.com/sub?path=ok&method=HEAD
   200
   content-type: text/plain; charset=utf-8
   "200 https://upstream.test/ok via HEAD cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"\""
+  upstream: POST /echo ua=quarz-http/0.0.1 redirect=manual body=
+GET https://example.com/sub?path=echo&method=POST&body=
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/echo via POST cookies=[] x-up=nil body=\"POST body=\""
+GET https://example.com/sub?path=ok&method=get&body=x
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a get request with a body"
