@@ -277,10 +277,11 @@ GET https://example.com/sub?path=ok&method=HEAD&body=
   200
   content-type: text/plain; charset=utf-8
   "ArgumentError: the runtime does not send a HEAD request with a body"
+  upstream: trace /ok ua=quarz-http/0.0.1 redirect=manual
 GET https://example.com/sub?path=ok&method=trace
   200
   content-type: text/plain; charset=utf-8
-  "ArgumentError: the runtime does not send a trace request"
+  "200 https://upstream.test/ok via trace cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
   upstream: HEAD /ok ua=quarz-http/0.0.1 redirect=manual
 GET https://example.com/sub?path=ok&method=HEAD
   200
@@ -295,3 +296,7 @@ GET https://example.com/sub?path=ok&method=get&body=x
   200
   content-type: text/plain; charset=utf-8
   "ArgumentError: the runtime does not send a get request with a body"
+GET https://example.com/sub?path=echo&method=track
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a track request"

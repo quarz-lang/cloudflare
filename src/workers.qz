@@ -274,7 +274,7 @@ module Workers
   #   ([HTTP::Client::Response#ensure_success] raises for it).
   #
   # Where the runtime differs from [HTTP::Client]:
-  # - It sends no `CONNECT`, `TRACE` or `TRACK` request, and no `GET` or
+  # - It sends no `CONNECT` or `TRACK` request, and no `GET` or
   #   `HEAD` with a body (even an empty one): those raise [ArgumentError]
   #   here, before anything is sent, and a redirect that would make one
   #   [HTTP::Client::RedirectError] (the maintainer's decision, #1681).
@@ -328,8 +328,9 @@ module Workers
   end
 
   # :nodoc:
-  # The methods JS's `fetch` refuses.
-  FORBIDDEN_METHODS = ["CONNECT", "TRACE", "TRACK"]
+  # The methods the runtime's `fetch` refuses (workerd sends `TRACE`,
+  # which the Fetch standard forbids: the maintainer's decision, #1681).
+  FORBIDDEN_METHODS = ["CONNECT", "TRACK"]
 
   # Why the runtime's `fetch` would refuse `req` (a TypeError, which would
   # read as a ConnectError), as JS's `Request` does, method names

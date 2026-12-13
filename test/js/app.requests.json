@@ -61,5 +61,6 @@
   {"url": "https://example.com/sub?path=ok&method=trace"},
   {"url": "https://example.com/sub?path=ok&method=HEAD"},
   {"url": "https://example.com/sub?path=echo&method=POST&body="},
-  {"url": "https://example.com/sub?path=ok&method=get&body=x"}
+  {"url": "https://example.com/sub?path=ok&method=get&body=x"},
+  {"url": "https://example.com/sub?path=echo&method=track"}
 ]

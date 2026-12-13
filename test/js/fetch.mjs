@@ -77,7 +77,8 @@ globalThis.fetch = async (url, init = {}) => {
   const u = new URL(url);
   if (u.host !== "upstream.test") throw new TypeError(`no stub for ${url}`);
   const method = String(init.method ?? "GET").toUpperCase();
-  if (["CONNECT", "TRACE", "TRACK"].includes(method)) throw new TypeError("Invalid HTTP method string");
+  // (workerd sends TRACE, which Node, by the Fetch standard, refuses.)
+  if (["CONNECT", "TRACK"].includes(method)) throw new TypeError("Invalid HTTP method string");
   if ((method === "GET" || method === "HEAD") && init.body !== undefined) {
     throw new TypeError("Request with a GET or HEAD method cannot have a body.");
   }
