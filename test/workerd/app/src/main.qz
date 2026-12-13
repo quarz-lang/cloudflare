@@ -21,10 +21,12 @@ end
 
 def text(body: String) -> HTTP::Server::Response = HTTP::Server::Response.text(body)
 
-# What a Workers.fetch gives, or the error's class and message.
-def fetched(url: String, *, method: String = "GET") -> String
-  res = Cloudflare::Workers.fetch(url, method: method)
-  "#{res.status} #{res.body.read}"
+# What a Workers.fetch gives (its status, final URL, the encoding fields
+# and the body), or the error's class and message.
+def fetched(url: String, *, method: String = "GET", max_redirects: Int = 10) -> String
+  res = Cloudflare::Workers.fetch(url, method: method, max_redirects: max_redirects)
+  "#{res.status} #{res.url} ce=#{res.headers["content-encoding"].inspect} " \
+    "cl=#{res.headers["content-length"].inspect} #{res.body.read}"
 rescue => e
   "#{e.class.name}: #{e.message}"
 end
@@ -44,7 +46,7 @@ app = HTTP.handler do |req|
   when "/after"
     # P2: Workers.wait_until's block after the response, with the event's env.
     Cloudflare::Workers.wait_until do
-      wait(200)
+      wait(500)
       STDOUT.puts "after ran: #{Cloudflare::Workers.env.get("GREETING").as_string}"
     end
     text("queued")
@@ -63,16 +65,22 @@ app = HTTP.handler do |req|
     t.await
     text("settled while busy: #{turns < 1_000_000}")
   when "/hang"
-    # QUARZ_REQUEST_TIMEOUT: a promise that never settles; the timeout
-    # answers 504 and frees the instance.
+    # QUARZ_REQUEST_TIMEOUT: a promise that never settles. workerd
+    # cancels the request as hung without aborting its signal; the
+    # timeout answers 504 and frees the instance.
     JS.global.get("Promise").construct(JS.global.get("Object")).await
     text("settled")
+  when "/ua"
+    # The client's User-Agent, as std has it, for run.sh to compare.
+    text(HTTP::Client::USER_AGENT)
   when "/env"
     text(Cloudflare::Workers.env.get("GREETING").as_string)
   when "/fetch"
     # Workers.fetch through the runtime's fetch (the global outbound is
-    # the `up` service): a redirect followed, a gzip body decoded.
-    text(fetched("http://up.test/redirect"))
+    # the `up` service): a redirect followed by the cog (the final URL is
+    # its; with max_redirects 0 the 302 itself), a gzip body decoded by
+    # the runtime and its fields removed by the cog.
+    text("#{fetched("http://up.test/redirect")} | #{fetched("http://up.test/redirect", max_redirects: 0)}")
   when "/fetch-gzip"
     text(fetched("http://up.test/gzip"))
   when "/fetch-refused"
