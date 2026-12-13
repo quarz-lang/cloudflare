@@ -60,9 +60,17 @@ GET https://example.com/headers
   content-type: text/plain; charset=utf-8
   "x-u=\"café\" x-dup=[\"a, b\"]"
 GET https://example.com/headers
+  200
+  content-type: text/plain; charset=utf-8
+  "x-u=\"��\" x-dup=[]"
+GET https://example.com/headers
+  200
+  content-type: text/plain; charset=utf-8
+  "x-u=\"日\" x-dup=[]"
+GET https://example.com/headers
   400
   content-type: text/plain; charset=utf-8
-  "bad header"
+  "bad header value"
 GET https://example.com/unicode-header
   200
   content-disposition: attachment; filename="日本.txt"
@@ -98,4 +106,12 @@ GET https://example.com/bad-error-status
 on_error: NotImplementedError: a streamed response body (/stream)
 GET https://example.com/stream
   500
+  ""
+HEAD https://example.com/echo
+  200
+  content-length: 64
+  content-type: text/plain; charset=utf-8
+  ""
+HEAD https://example.com/no-content-length
+  204
   ""

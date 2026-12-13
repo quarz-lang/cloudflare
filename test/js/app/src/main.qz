@@ -42,6 +42,8 @@ app = HTTP.handler do |req|
     raise HTTP::Error.new(99, "not a status")
   when "/stream"
     HTTP::Server::Response.new(200, HTTP::Headers.empty, HTTP::Content::Stream.new(->(w: HTTP::BodyWriter) { w.write("x") }))
+  when "/no-content-length"
+    HTTP::Server::Response.empty(204).header("content-length", "5")
   when "/bad-status"
     HTTP::Server::Response.new(99, HTTP::Headers.empty, HTTP::Content::Empty)
   else

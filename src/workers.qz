@@ -37,17 +37,18 @@ module Workers
   # on Workers by changing that one call.
   #
   # - The request: its method, target, path and query from the URL, its
-  #   headers (as JS has them: sorted, a repeated field joined into one
-  #   value), `tls` from the URL's scheme, no `remote_address`; its
+  #   headers (as the runtime gives them: sorted, a repeated field joined
+  #   into one value, a value read as UTF-8 with U+FFFD for a byte that is
+  #   not), `tls` from the URL's scheme, no `remote_address`; its
   #   [HTTP::Server::Request#client_ip] from `CF-Connecting-IP` when
   #   present (so [HTTP::Server::Request#remote_ip] is the client's).
   # - The body is read before the handler runs: a `Content-Length` over
   #   `max_body_bytes` answers 413 before anything is read, as does a body
   #   that grows past it.
   # - The response's headers go out as given (`Set-Cookie` repeated
-  #   included), but for the framing, which is the runtime's
-  #   (`Content-Length` is kept for HEAD and 304, as [HTTP::Server] keeps
-  #   it); 101, 204, 205 and 304 have no body.
+  #   included), their values as UTF-8, but for the framing, which is the
+  #   runtime's (`Content-Length` is kept, or given, for HEAD and 304, as
+  #   [HTTP::Server] does); 101, 204, 205 and 304 have no body.
   # - The handler's errors are answered as [HTTP::Server] answers them: an
   #   [HTTP::Error] with its status, another exception with a bare 500,
   #   reported to `on_error` (or to STDERR without it), as is an invalid
@@ -151,10 +152,12 @@ module Workers
                               url.get("protocol").as_string == "https:", client_ip)
   end
 
-  # A JS `Headers` as [HTTP::Headers], their values read as UTF-8 (a
-  # value that is not answers 400, as [HTTP::Server] does). JS gives the
-  # fields sorted by name, and one sent more than once as one value
-  # joined with ", ": the order and the repeats are not kept.
+  # A JS `Headers` as [HTTP::Headers]. The runtime gives the values
+  # read as UTF-8, a byte that is not becoming U+FFFD (so a value that is
+  # not UTF-8 is not refused, as [HTTP::Server] refuses it); a control
+  # character answers 400, as there. It gives the fields sorted by name,
+  # and one sent more than once as one value joined with ", ": the order
+  # and the repeats are not kept.
   private def self.headers_of(js: JS::Value) -> HTTP::Headers
     pairs = JS.global.get("Array").call("from", js)
     headers = HTTP::Headers.empty
@@ -162,7 +165,9 @@ module Workers
     i = 0
     while i < n
       pair = pairs[i]
-      headers = headers.add(pair[0].as_string, from_byte_string(pair[1].as_string))
+      value = pair[1].as_string
+      raise HTTP::BadRequest.new("bad header value") if value.match?(CONTROL)
+      headers = headers.add(pair[0].as_string, value)
       i += 1
     end
     headers
@@ -193,43 +198,45 @@ module Workers
     out.to_bytes
   end
 
-  # A header value as JS has it, a ByteString (one character a byte), as
-  # UTF-8 text: 400 when it is not.
-  private def self.from_byte_string(value: String) -> String
-    return value if value.ascii_only?
-    bytes = Bytes::Builder.new
-    value.codepoints.each { |c| bytes << c }
-    text = bytes.to_bytes.decode?
-    raise HTTP::BadRequest.new("bad header") if text.nil?
-    text
-  end
-
-  # A header value as JS sends it, a ByteString: its UTF-8 bytes, one
-  # character a byte, as [HTTP::Server] writes it.
-  private def self.to_byte_string(value: String) -> String
-    return value if value.ascii_only?
-    out = String::Builder.new
-    value.to_bytes.each { |b| out << b.chr }
-    out.to_s
-  end
-
   # :nodoc:
   # The fields a JS `Response` must not be given: the framing is the
-  # runtime's, as it is [HTTP::Server]'s, and `connection` is the
-  # connection's.
+  # runtime's, and the connection too (where [HTTP::Server] keeps a
+  # handler's `Connection`, the runtime owns the connection).
   FRAMING = ["transfer-encoding", "connection"]
 
-  # The response as a JS `Response` (`head`: to a HEAD request).
+  # :nodoc:
+  # What a request header's value may not hold, as [HTTP::Server]
+  # refuses it: a control character but HTAB.
+  CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
+
+  # The response as a JS `Response` (`head`: to a HEAD request). Its
+  # header values go as they are: the runtime writes them as UTF-8.
   private def self.to_js(res: HTTP::Server::Response, head: Bool = false) -> JS::Value
     headers = JS.global.get("Headers").construct
-    # (A Content-Length stays only where no body follows it, saying what
-    # the GET would send: HEAD and 304, as [HTTP::Server] keeps it.)
-    keep_length = head || res.status == 304
+    s = res.status
+    no_body = s == 101 || s == 204
+    # (As [HTTP::Server]'s `response_head`: a Content-Length stays only
+    # where no body follows it, saying what the GET would send (HEAD,
+    # 304), and never on a status that has no body. For HEAD without
+    # one, the body's own; the runtime frames every other.)
+    keep_length = (head || s == 304) && !no_body
+    length = keep_length ? res.headers["content-length"] : nil
     res.headers.entries.each do |f|
-      next if FRAMING.include?(f.name) || (f.name == "content-length" && !keep_length)
-      headers.call("append", f.name, to_byte_string(f.value))
+      next if FRAMING.include?(f.name) || f.name == "content-length"
+      headers.call("append", f.name, f.value)
     end
-    init = JS.object({"status" => res.status, "headers" => headers})
+    if length
+      headers.call("append", "content-length", length)
+    elsif head && !no_body
+      own = case res.body
+            in HTTP::Content::Empty then 0
+            in HTTP::Content::Text(text:) then text.bytesize
+            in HTTP::Content::Binary(bytes:) then bytes.size
+            in HTTP::Content::Stream then nil
+            end
+      headers.call("append", "content-length", own.to_s) if own
+    end
+    init = JS.object({"status" => s, "headers" => headers})
     # (No body for HEAD, as [HTTP::Server] sends none.)
     JS.global.get("Response").construct(head ? nil : body_bytes(res), init)
   end

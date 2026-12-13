@@ -1,15 +1,18 @@
 // Drives a Worker built with `quarz build --target wasm32-wasip1 --js`
-// under Node (25 or later, for JSPI), as workerd would call its `fetch`,
-// with Node's own Request, Response and Headers: the requests of a JSON
-// file, one after another, each printed as its status, its headers in
-// order and its body. Used by test/js/run.sh.
+// under Node (25 or later, for JSPI), as workerd would call its `fetch`:
+// the requests of a JSON file, one after another, each printed as its
+// status, its headers in order and its body. Used by test/js/run.sh.
+//
+// Node's header values are ByteStrings (one character a byte); workerd's
+// are text, read from and written as UTF-8. The driver gives the Worker
+// workerd's: the request's values read as UTF-8 (U+FFFD for a byte that
+// is not), and a `Headers` whose values go out as their UTF-8 bytes.
 //
 //   node fetch.mjs path/to/app.mjs path/to/requests.json
 //
 // A request is `{"method", "url", "headers": [[name, value], ...],
-// "body"}`; only `url` is required. A header value is a ByteString, as
-// on the wire: UTF-8 text is written as its bytes, one character each
-// ("caf\u00c3\u00a9" for "café").
+// "body"}`; only `url` is required. A header value is given as its bytes
+// on the wire, one character a byte ("caf\u00c3\u00a9" for "café").
 import { registerHooks } from "node:module";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -55,12 +58,26 @@ function utf8(value) {
     return value;
   }
 }
+// What workerd does with the bytes of a header value it reads.
+const lenient = (value) =>
+  new TextDecoder("utf-8").decode(Uint8Array.from(value, (c) => c.charCodeAt(0)));
+// And with a value it writes: its UTF-8 bytes, a character each here.
+const wire = (value) => String.fromCharCode(...new TextEncoder().encode(String(value)));
+globalThis.Headers = class extends Headers {
+  append(name, value) { super.append(name, wire(value)); }
+  set(name, value) { super.set(name, wire(value)); }
+};
+// The request as workerd gives it: its headers read as UTF-8.
+function workerdRequest(req) {
+  const headers = [...req.headers].map(([name, value]) => [name, lenient(value)]);
+  return { method: req.method, url: req.url, headers, body: req.body };
+}
 const kept = [];
 const ctx = { waitUntil: (p) => kept.push(p) };
 for (const r of requests) {
   const init = { method: r.method ?? "GET", headers: r.headers ?? [] };
   if (r.body !== undefined) init.body = r.body;
-  const res = await worker.fetch(new Request(r.url, init), {}, ctx);
+  const res = await worker.fetch(workerdRequest(new Request(r.url, init)), {}, ctx);
   const body = new Uint8Array(await res.arrayBuffer());
   // (Text when it is UTF-8, else its bytes.)
   let printable;
