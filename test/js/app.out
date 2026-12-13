@@ -152,3 +152,252 @@ GET https://example.com/headers
   200
   content-type: text/plain; charset=utf-8
   "x-u=\"﻿bom\" x-dup=[]"
+GET https://example.com/top-level-fetch
+  200
+  content-type: text/plain; charset=utf-8
+  "Cloudflare::Workers::Error"
+  upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=ok
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via GET cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+  upstream: GET /ok ua=custom redirect=manual
+GET https://example.com/sub?path=ok&ua=custom
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via GET cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+  upstream: GET /redirect/2 ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /redirect/2
+  upstream: GET /redirect/1 ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /redirect/1
+  upstream: GET /redirect/0 ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=redirect/2
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/redirect/0 via GET cookies=[] x-up=nil body=\"landed\""
+  upstream: GET /redirect/5 ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /redirect/5
+  upstream: GET /redirect/4 ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /redirect/4
+  upstream: GET /redirect/3 ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /redirect/3
+  upstream: GET /redirect/2 ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /redirect/2
+GET https://example.com/sub?path=redirect/5&max_redirects=3
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::TooManyRedirects: more than 3 redirects (the last from https://upstream.test/redirect/2)"
+  upstream: GET /redirect/1 ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=redirect/1&max_redirects=0
+  200
+  content-type: text/plain; charset=utf-8
+  "302 https://upstream.test/redirect/1 via GET cookies=[] x-up=nil body=\"\""
+  upstream: POST /see-other ua=quarz-http/0.0.1 redirect=manual body=data
+  upstream: aborted /see-other
+  upstream: GET /echo ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=see-other&method=POST&body=data
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/echo via GET cookies=[] x-up=nil body=\"GET\""
+  upstream: POST /temporary ua=quarz-http/0.0.1 redirect=manual body=data
+  upstream: aborted /temporary
+  upstream: POST /echo ua=quarz-http/0.0.1 redirect=manual body=data
+GET https://example.com/sub?path=temporary&method=POST&body=data
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/echo via POST cookies=[] x-up=nil body=\"POST body=data\""
+  upstream: GET /bad-location ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /bad-location
+GET https://example.com/sub?path=bad-location
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::RedirectError: cannot follow Location \"ftp://elsewhere/\": not an http or https URL with a host: \"ftp://elsewhere/\" (cause ArgumentError)"
+  upstream: GET /no-location ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=no-location
+  200
+  content-type: text/plain; charset=utf-8
+  "302 https://upstream.test/no-location via GET cookies=[] x-up=nil body=\"\""
+  upstream: GET /big ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /big
+GET https://example.com/sub?path=big&max_body=16
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ResponseTooLarge: the response's body is over 16 bytes"
+  upstream: GET /big ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=big&max_body=100
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/big via GET cookies=[] x-up=nil body=\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""
+  upstream: GET /slow ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /slow
+GET https://example.com/sub?path=slow&timeout_ms=50
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::TimeoutError: the subrequest took longer than 50ms (cause Task::Timeout)"
+  upstream: GET /fail ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /fail
+GET https://example.com/sub?path=fail
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ConnectError: the subrequest failed: Network connection lost. (cause JS::Error)"
+  upstream: GET /throw ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /throw
+GET https://example.com/sub?path=throw
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ConnectError: the subrequest failed: odd (cause JS::Error)"
+  upstream: GET /missing ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=missing
+  200
+  content-type: text/plain; charset=utf-8
+  "404 https://upstream.test/missing via GET cookies=[] x-up=nil body=\"not found\""
+  upstream: GET /ctl ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /ctl
+GET https://example.com/sub?path=ctl
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ProtocolError: a response header the client refuses: invalid header value for x-ctl (a control character) (cause ArgumentError)"
+  upstream: GET /two-locations ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /two-locations
+GET https://example.com/sub?path=two-locations
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::RedirectError: cannot follow Location \"/a, /b\": a URL with whitespace or a control character: \"https://upstream.test/a, /b\" (cause ArgumentError)"
+  upstream: GET /slow-body ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /slow-body
+GET https://example.com/sub?path=slow-body&timeout_ms=100
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::TimeoutError: the subrequest took longer than 100ms (cause Task::Timeout)"
+GET https://example.com/sub?path=ok&body=x
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a GET request with a body"
+GET https://example.com/sub?path=ok&method=HEAD&body=
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a HEAD request with a body"
+  upstream: trace /ok ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=ok&method=trace
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via trace cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+  upstream: HEAD /ok ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=ok&method=HEAD
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via HEAD cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"\""
+  upstream: POST /echo ua=quarz-http/0.0.1 redirect=manual body=
+GET https://example.com/sub?path=echo&method=POST&body=
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/echo via POST cookies=[] x-up=nil body=\"POST body=\""
+GET https://example.com/sub?path=ok&method=get&body=x
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a get request with a body"
+GET https://example.com/sub?path=echo&method=track
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime does not send a track request"
+GET https://example.com/sub?url=https%3A%2F%2Fevil.test%5C%40upstream.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: a URL with userinfo (the runtime drops it): https://***@upstream.test/ok"
+GET https://example.com/sub?url=https%3A%2F%2F%2565vil.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime reads the URL https://%65vil.test/ok otherwise"
+GET https://example.com/sub?url=https%3A%2F%2F%EF%BD%85vil.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: a host outside ASCII (write it in punycode): https://ｅvil.test/ok"
+  upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?url=https%3A%2F%2FUPSTREAM.test%3A443%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://UPSTREAM.test:443/ok via GET cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+  upstream: GET /backslash ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /backslash
+GET https://example.com/sub?path=backslash
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::RedirectError: cannot follow the redirect: a URL with userinfo (the runtime drops it): https://***@upstream.test/ok"
+  upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual x-h=あ
+GET https://example.com/sub?path=ok&header=%E3%81%82
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via GET cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+  upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual x-h=é
+GET https://example.com/sub?path=ok&header=%C3%A9
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via GET cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+GET https://example.com/sub?path=ok&max_redirects=-1
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: max_redirects is negative: -1"
+  upstream: GET /big ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /big
+GET https://example.com/sub?path=big&max_body=99
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ResponseTooLarge: the response's body is over 99 bytes"
+GET https://example.com/sub?path=ok&upgrade=websocket
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: an Upgrade field (the runtime would start a WebSocket handshake)"
+GET https://example.com/sub?url=https%3A%2F%2F%E2%84%AAube.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: a host outside ASCII (write it in punycode): https://Kube.test/ok"
+GET https://example.com/sub?url=https%3A%2F%2Fuser%3Apw%40upstream.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: a URL with userinfo (the runtime drops it): https://***@upstream.test/ok"
+  upstream: GET /userinfo ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /userinfo
+GET https://example.com/sub?path=userinfo
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::RedirectError: cannot follow the redirect: a URL with userinfo (the runtime drops it): https://***@upstream.test/ok"
+GET https://example.com/sub?url=https%3A%2F%2Fxn--bcher-kva.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ConnectError: the subrequest failed: Network connection failed: no stub for xn--bcher-kva.test (cause JS::Error)"
+  upstream: GET /refuse ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /refuse
+GET https://example.com/sub?path=refuse
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime refuses the request: Invalid header name. (cause JS::Error)"
+GET https://example.com/sub?path=sync-throw
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime refuses the request: thrown at the call (cause JS::Error)"
+  upstream: GET /body-error ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /body-error
+GET https://example.com/sub?path=body-error
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ConnectError: the response's body failed: Network connection lost. (cause JS::Error)"
+  upstream: GET /gzip ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=gzip&show=1
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/gzip via GET cookies=[] x-up=\"1\" body=\"hello\" ce=nil cl=nil"
+  upstream: GET /length ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=length&show=1
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/length via GET cookies=[] x-up=\"1\" body=\"hello\" ce=nil cl=\"5\""
+  upstream: GET /gzip-upper ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=gzip-upper&show=1
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/gzip-upper via GET cookies=[] x-up=nil body=\"\\u001F\\u008B\" ce=\"GZIP\" cl=\"2\""
+  upstream: HEAD /gzip ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=gzip&show=1&method=HEAD
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/gzip via HEAD cookies=[] x-up=\"1\" body=\"\" ce=\"gzip\" cl=\"25\""

@@ -8,4 +8,12 @@ class WorkersTest < Test::Case
     app = HTTP.handler { |req| HTTP::Server::Response.text(req.path) }
     assert_raise(NotImplementedError) { Cloudflare::Workers.serve(app) }
   end
+
+  def test_fetch_outside_an_event_raises
+    e = assert_raise(Cloudflare::Workers::Error) { Cloudflare::Workers.fetch("https://example.com/"); nil }
+    assert_match(/outside an event/, e.message)
+    # The request is checked first.
+    assert_raise(ArgumentError) { Cloudflare::Workers.fetch("ftp://example.com/"); nil }
+    assert_raise(ArgumentError) { Cloudflare::Workers.fetch("https://example.com/", method: "BAD METHOD"); nil }
+  end
 end

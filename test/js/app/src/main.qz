@@ -3,8 +3,49 @@
 # the requests of test/js/app.requests.
 require "http"
 
+# Cloudflare::Workers.fetch to `path` on the driver's stub upstream, with
+# the options of the query; its response, or its error, as text.
+def subrequest(query: Hash[String, Array[String]]) -> String
+  q: Hash[String, String?] = query.transform_values { |v| v[0] }
+  timeout = q.fetch("timeout_ms", nil)
+  max_body = q.fetch("max_body", nil)
+  ua = q.fetch("ua", nil)
+  headers: Hash[String, String] = ua ? {"User-Agent" => ua} : {}
+  header = q.fetch("header", nil)
+  headers = headers.put("X-H", header) if header
+  upgrade = q.fetch("upgrade", nil)
+  headers = headers.put("Upgrade", upgrade) if upgrade
+  begin
+    res = Cloudflare::Workers.fetch(q.fetch("url", nil) || "https://upstream.test/#{q.fetch("path", "")}",
+                                    method: q.fetch("method", nil) || "GET", headers: headers,
+                                    body: q.fetch("body", nil),
+                                    timeout: timeout ? timeout.to_i.ms : nil,
+                                    max_redirects: (q.fetch("max_redirects", nil) || "10").to_i,
+                                    max_body_bytes: max_body ? max_body.to_i : 16_777_216)
+    cookies = res.headers.all("set-cookie")
+    "#{res.status} #{res.url} via #{res.request.method} cookies=#{cookies.inspect} " \
+      "x-up=#{res.headers["x-up"].inspect} body=#{res.body.read.inspect}" \
+      "#{q.fetch("show", nil) ? " ce=#{res.headers["content-encoding"].inspect} cl=#{res.headers["content-length"].inspect}" : ""}"
+  rescue => e
+    cause = e.cause
+    "#{e.class.name}: #{e.message}#{cause ? " (cause #{cause.class.name})" : ""}"
+  end
+end
+
+# At the top level, outside an event.
+top = begin
+  Cloudflare::Workers.fetch("https://upstream.test/ok")
+  "no error"
+rescue Cloudflare::Workers::Error => e
+  e.class.name
+end
+
 app = HTTP.handler do |req|
   case req.path
+  when "/top-level-fetch"
+    HTTP::Server::Response.text(top)
+  when "/sub"
+    HTTP::Server::Response.text(subrequest(req.query_params))
   when "/echo"
     HTTP::Server::Response.text(
       "#{req.method} #{req.target} path=#{req.path} query=#{req.query} scheme=#{req.scheme} " \
