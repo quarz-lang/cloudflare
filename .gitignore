@@ -6,3 +6,6 @@
 /test/js/app/Cog.lock
 # test/workerd/app's lock, likewise.
 /test/workerd/app/Cog.lock
+# test/production/build.sh's output and the probe app's lock.
+/test/production/build/
+/test/production/app/Cog.lock

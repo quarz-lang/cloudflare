@@ -1,0 +1,19 @@
+# The production probe of quarz-lang/quarz#1681 §5 (README.md). Built
+# into build/ by build.sh; deployed by the maintainer, and deleted after
+# the run.
+name = "quarz-cog-probe"
+main = "build/app.mjs"
+# The date of the local probes (quarz#1681): the production run checks
+# the same runtime behaviour.
+compatibility_date = "2026-12-01"
+
+# Workers Logs, for each request's CPU time (the cold-start measurement).
+[observability]
+enabled = true
+
+[vars]
+# The pool's cap raised from 8, so that N parked requests (the memory
+# measurement) each get an instance instead of a 503 at the cap; the
+# request timeout is the default, written out so that the run records it.
+QUARZ_MAX_INSTANCES = "256"
+QUARZ_REQUEST_TIMEOUT = "60000"
