@@ -24,7 +24,8 @@ def subrequest(query: Hash[String, Array[String]]) -> String
                                     max_body_bytes: max_body ? max_body.to_i : 16_777_216)
     cookies = res.headers.all("set-cookie")
     "#{res.status} #{res.url} via #{res.request.method} cookies=#{cookies.inspect} " \
-      "x-up=#{res.headers["x-up"].inspect} body=#{res.body.read.inspect}"
+      "x-up=#{res.headers["x-up"].inspect} body=#{res.body.read.inspect}" \
+      "#{q.fetch("show", nil) ? " ce=#{res.headers["content-encoding"].inspect} cl=#{res.headers["content-length"].inspect}" : ""}"
   rescue => e
     cause = e.cause
     "#{e.class.name}: #{e.message}#{cause ? " (cause #{cause.class.name})" : ""}"

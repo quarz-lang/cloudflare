@@ -239,13 +239,13 @@ GET https://example.com/sub?path=slow&timeout_ms=50
 GET https://example.com/sub?path=fail
   200
   content-type: text/plain; charset=utf-8
-  "HTTP::Client::ConnectError: the subrequest failed: fetch failed (cause JS::Error)"
+  "HTTP::Client::ConnectError: the subrequest failed: Network connection lost. (cause JS::Error)"
   upstream: GET /throw ua=quarz-http/0.0.1 redirect=manual
   upstream: aborted /throw
 GET https://example.com/sub?path=throw
   200
   content-type: text/plain; charset=utf-8
-  "HTTP::Client::Error: the subrequest failed: odd (cause JS::Error)"
+  "HTTP::Client::ConnectError: the subrequest failed: odd (cause JS::Error)"
   upstream: GET /missing ua=quarz-http/0.0.1 redirect=manual
 GET https://example.com/sub?path=missing
   200
@@ -303,7 +303,7 @@ GET https://example.com/sub?path=echo&method=track
 GET https://example.com/sub?url=https%3A%2F%2Fevil.test%5C%40upstream.test%2Fok
   200
   content-type: text/plain; charset=utf-8
-  "ArgumentError: the runtime reads the URL https://evil.test\\@upstream.test/ok otherwise"
+  "ArgumentError: a URL with userinfo (the runtime drops it): https://***@upstream.test/ok"
 GET https://example.com/sub?url=https%3A%2F%2F%2565vil.test%2Fok
   200
   content-type: text/plain; charset=utf-8
@@ -311,7 +311,7 @@ GET https://example.com/sub?url=https%3A%2F%2F%2565vil.test%2Fok
 GET https://example.com/sub?url=https%3A%2F%2F%EF%BD%85vil.test%2Fok
   200
   content-type: text/plain; charset=utf-8
-  "ArgumentError: the runtime reads the URL https://ｅvil.test/ok otherwise"
+  "ArgumentError: a host outside ASCII (write it in punycode): https://ｅvil.test/ok"
   upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual
 GET https://example.com/sub?url=https%3A%2F%2FUPSTREAM.test%3A443%2Fok
   200
@@ -322,7 +322,7 @@ GET https://example.com/sub?url=https%3A%2F%2FUPSTREAM.test%3A443%2Fok
 GET https://example.com/sub?path=backslash
   200
   content-type: text/plain; charset=utf-8
-  "HTTP::Client::RedirectError: cannot follow the redirect: the runtime reads the URL https://evil.test\\@upstream.test/ok otherwise"
+  "HTTP::Client::RedirectError: cannot follow the redirect: a URL with userinfo (the runtime drops it): https://***@upstream.test/ok"
   upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual x-h=あ
 GET https://example.com/sub?path=ok&header=%E3%81%82
   200
@@ -347,3 +347,47 @@ GET https://example.com/sub?path=ok&upgrade=websocket
   200
   content-type: text/plain; charset=utf-8
   "ArgumentError: an Upgrade field (the runtime would start a WebSocket handshake)"
+GET https://example.com/sub?url=https%3A%2F%2F%E2%84%AAube.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: a host outside ASCII (write it in punycode): https://Kube.test/ok"
+GET https://example.com/sub?url=https%3A%2F%2Fuser%3Apw%40upstream.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: a URL with userinfo (the runtime drops it): https://***@upstream.test/ok"
+  upstream: GET /userinfo ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /userinfo
+GET https://example.com/sub?path=userinfo
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::RedirectError: cannot follow the redirect: a URL with userinfo (the runtime drops it): https://***@upstream.test/ok"
+GET https://example.com/sub?url=https%3A%2F%2Fxn--bcher-kva.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ConnectError: the subrequest failed: Network connection failed: no stub for xn--bcher-kva.test (cause JS::Error)"
+  upstream: GET /refuse ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /refuse
+GET https://example.com/sub?path=refuse
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime refuses the request: Invalid header name. (cause JS::Error)"
+GET https://example.com/sub?path=sync-throw
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime refuses the request: thrown at the call (cause JS::Error)"
+  upstream: GET /body-error ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /body-error
+GET https://example.com/sub?path=body-error
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ConnectError: the response's body failed: Network connection lost. (cause JS::Error)"
+  upstream: GET /gzip ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=gzip&show=1
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/gzip via GET cookies=[] x-up=\"1\" body=\"hello\" ce=nil cl=nil"
+  upstream: GET /length ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?path=length&show=1
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/length via GET cookies=[] x-up=\"1\" body=\"hello\" ce=nil cl=\"5\""

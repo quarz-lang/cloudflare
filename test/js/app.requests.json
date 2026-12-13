@@ -72,5 +72,14 @@
   {"url": "https://example.com/sub?path=ok&header=%C3%A9"},
   {"url": "https://example.com/sub?path=ok&max_redirects=-1"},
   {"url": "https://example.com/sub?path=big&max_body=99"},
-  {"url": "https://example.com/sub?path=ok&upgrade=websocket"}
+  {"url": "https://example.com/sub?path=ok&upgrade=websocket"},
+  {"url": "https://example.com/sub?url=https%3A%2F%2F%E2%84%AAube.test%2Fok"},
+  {"url": "https://example.com/sub?url=https%3A%2F%2Fuser%3Apw%40upstream.test%2Fok"},
+  {"url": "https://example.com/sub?path=userinfo"},
+  {"url": "https://example.com/sub?url=https%3A%2F%2Fxn--bcher-kva.test%2Fok"},
+  {"url": "https://example.com/sub?path=refuse"},
+  {"url": "https://example.com/sub?path=sync-throw"},
+  {"url": "https://example.com/sub?path=body-error"},
+  {"url": "https://example.com/sub?path=gzip&show=1"},
+  {"url": "https://example.com/sub?path=length&show=1"}
 ]

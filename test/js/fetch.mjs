@@ -69,13 +69,20 @@ globalThis.Headers = class extends Headers {
 };
 // The upstream of Cloudflare::Workers.fetch: the runtime's `fetch`
 // stubbed, for `https://upstream.test/...` only, each call printed (with
-// an abort of its signal). As workerd's, it refuses a GET or HEAD with a
-// body and the methods JS forbids, gives no body to HEAD, and joins a
-// repeated field but Set-Cookie (Node's Headers does that).
+// an abort of its signal). As workerd's (2026-12-01), it refuses a GET or
+// HEAD with a body and the methods workerd refuses, rejecting with a
+// TypeError, fails a connection with a rejected `Error` ("Network
+// connection lost."), gives no body to HEAD, and joins a repeated field
+// but Set-Cookie (Node's Headers does that).
 const upstreamLog = (line) => console.log(`  upstream: ${line}`);
-globalThis.fetch = async (url, init = {}) => {
+globalThis.fetch = (url, init = {}) => {
+  // (workerd never throws here, but a runtime might: the cog's case.)
+  if (new URL(url).pathname === "/sync-throw") throw new Error("thrown at the call");
+  return upstream(url, init);
+};
+const upstream = async (url, init) => {
   const u = new URL(url);
-  if (u.host !== "upstream.test") throw new TypeError(`no stub for ${url}`);
+  if (u.hostname !== "upstream.test") throw new Error(`Network connection failed: no stub for ${u.hostname}`);
   const method = String(init.method ?? "GET").toUpperCase();
   // (workerd sends TRACE, which Node, by the Fetch standard, refuses.)
   if (["CONNECT", "TRACK"].includes(method)) throw new TypeError("Invalid HTTP method string");
@@ -105,6 +112,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (path === "/echo") return respond(`${init.method}${body}`);
   if (path === "/bad-location") return redirect(302, "ftp://elsewhere/");
   if (path === "/backslash") return redirect(302, "https://evil.test\\@upstream.test/ok");
+  if (path === "/userinfo") return redirect(302, "https://user:pw@upstream.test/ok");
   if (path === "/no-location") return redirect(302, null);
   if (path === "/big") return respond("x".repeat(100));
   if (path === "/slow") {
@@ -125,8 +133,23 @@ globalThis.fetch = async (url, init = {}) => {
     });
     return new Response(stream);
   }
-  if (path === "/fail") throw new TypeError("fetch failed");
+  if (path === "/fail") throw new Error("Network connection lost.");
+  if (path === "/refuse") throw new TypeError("Invalid header name.");
   if (path === "/throw") throw new RangeError("odd");
+  if (path === "/length") return respond("hello", { headers: { "content-length": "5", "x-up": "1" } });
+  if (path === "/gzip") {
+    // (Decoded, as workerd's fetch does, with the encoded body's fields.)
+    return respond("hello", { headers: { "content-encoding": "gzip", "content-length": "25", "x-up": "1" } });
+  }
+  if (path === "/body-error") {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("a"));
+        setTimeout(() => controller.error(new Error("Network connection lost.")), 5);
+      },
+    });
+    return new Response(stream);
+  }
   return respond("not found", { status: 404 });
 };
 // The request as workerd gives it: its headers read as UTF-8.

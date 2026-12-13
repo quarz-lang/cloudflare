@@ -279,18 +279,26 @@ module Workers
   #   here, before anything is sent, and a redirect that would make one
   #   [HTTP::Client::RedirectError] (the maintainer's decision, #1681).
   #   A method token it does not know (`FOO`) is refused by the runtime
-  #   itself, an [HTTP::Client::ConnectError]; one it knows goes out in
-  #   capitals (`patch` as `PATCH`), while the response's `request` keeps
-  #   it as given.
-  # - The runtime parses the URL again, by the WHATWG rules: a URL it
-  #   reads otherwise than [URI] (its scheme, host, port or userinfo: a
-  #   `\` in the authority, a percent-encoded or non-ASCII host) raises
-  #   [ArgumentError], and a redirect to one
-  #   [HTTP::Client::RedirectError], as the request would go elsewhere
-  #   than where [URI] and the redirect rules say.
+  #   itself, an [ArgumentError] too, but after the call; one it knows
+  #   goes out in capitals (`patch` as `PATCH`), while the response's
+  #   `request` keeps it as given.
+  # - The runtime parses the URL again, by the WHATWG rules (with a
+  #   `compatibility_date` of 2024-06-03 or later, the `fetch_standard_url`
+  #   flag: earlier dates are not supported). A URL it reads otherwise than
+  #   [URI] (its scheme, host or port: a `\` in the authority, a
+  #   percent-encoded host), a host with a character outside ASCII (write
+  #   an IDN host in punycode, `xn--...`) and a URL with userinfo (which
+  #   the runtime drops) raise [ArgumentError], and a redirect to one
+  #   [HTTP::Client::RedirectError]: the request would go elsewhere than
+  #   where [URI] and the redirect rules say.
   # - An `Upgrade` field raises [ArgumentError] (the runtime would start a
   #   WebSocket handshake), as do a negative `max_redirects` or
-  #   `max_body_bytes`.
+  #   `max_body_bytes`, and a request header the runtime's `Headers`
+  #   refuses.
+  # - A response the runtime has decoded (`Content-Encoding` gzip or br:
+  #   in production Cloudflare asks for one) comes without its
+  #   `Content-Encoding` and `Content-Length`, which describe the encoded
+  #   body; `max_body_bytes` counts the decoded bytes.
   # - The response's headers are as the runtime gives them: values read
   #   as UTF-8 with U+FFFD for a byte that is not (where [HTTP::Client]
   #   raises [HTTP::Client::ProtocolError]), sorted by name, a repeated
@@ -302,13 +310,16 @@ module Workers
   #   unbounded when it is `off`), not by [HTTP::Client]'s
   #   `connect_timeout` and `read_timeout`.
   # - The errors are [HTTP::Client]'s, with the JS error as their cause:
-  #   [HTTP::Client::ConnectError] when the runtime's `fetch` fails (no
-  #   connection, a refused request), [HTTP::Client::TimeoutError] when
-  #   `timeout` passes,
+  #   [HTTP::Client::ConnectError] when the runtime's `fetch` fails before
+  #   the response's headers (no connection, no such host) or the body's
+  #   read fails, [HTTP::Client::TimeoutError] when `timeout` passes,
   #   [HTTP::Client::ResponseTooLarge] for a body past `max_body_bytes`,
   #   [HTTP::Client::ProtocolError] for a response header [HTTP::Headers]
-  #   refuses (a control character, which the runtime passes on),
-  #   [HTTP::Client::Error] for anything else the runtime throws.
+  #   refuses (a control character, which the runtime passes on). A
+  #   request the runtime refuses (its `fetch` throwing, or rejecting with
+  #   a `TypeError`) is [ArgumentError]. In production an origin that
+  #   cannot be reached usually comes back as a response, a 52x status
+  #   from Cloudflare, not as an error.
   #
   # Cancelled, or out of time, it aborts the runtime's `fetch` (an
   # `AbortController`), which drops a body not read yet.
@@ -325,9 +336,9 @@ module Workers
               in Nil then HTTP::Content::Empty
               end
     req = HTTP::Client::Request.new(method, url, headers: headers, body: content)
+    in_event!("Cloudflare::Workers.fetch")
     raise ArgumentError.new("max_redirects is negative: #{max_redirects}") if max_redirects < 0
     raise ArgumentError.new("max_body_bytes is negative: #{max_body_bytes}") if max_body_bytes < 0
-    in_event!("Cloudflare::Workers.fetch")
     refusal = unsendable(req)
     raise ArgumentError.new(refusal) if refusal
     return follow(req, max_redirects, max_body_bytes) if timeout.nil?
@@ -351,10 +362,10 @@ module Workers
   #   case-insensitively.
   # - An `Upgrade` field, which makes the runtime start a WebSocket
   #   handshake this API has no use for.
-  # - A URL the runtime reads otherwise than [URI] (a `\` in the
-  #   authority, a percent-encoded or non-ASCII host): the redirect rules
-  #   and the caller's own checks read [URI]'s, the runtime connects to
-  #   the WHATWG URL's.
+  # - A URL with userinfo, a host outside ASCII, or a URL the runtime
+  #   reads otherwise than [URI] (a `\` in the authority, a
+  #   percent-encoded host): the redirect rules and the caller's own
+  #   checks read [URI]'s, the runtime connects to the WHATWG URL's.
   private def self.unsendable(req: HTTP::Client::Request) -> String?
     upper = req.method.upcase
     return "the runtime does not send a #{req.method} request" if FORBIDDEN_METHODS.include?(upper)
@@ -362,32 +373,34 @@ module Workers
       return "the runtime does not send a #{req.method} request with a body"
     end
     return "an Upgrade field (the runtime would start a WebSocket handshake)" if req.headers.key?("upgrade")
-    return "the runtime reads the URL #{req.url} otherwise" unless same_url?(req.url)
+    return "a URL with userinfo (the runtime drops it): #{req.url.redacted}" if req.url.userinfo
+    host = req.url.host || ""
+    return "a host outside ASCII (write it in punycode): #{req.url.redacted}" unless host.ascii_only?
+    return "the runtime reads the URL #{req.url.redacted} otherwise" unless same_url?(req.url)
     nil
   end
 
-  # Whether the runtime's `URL` gives `url` [URI]'s scheme, host, port
-  # and userinfo. (Its parsing differing in other parts, the path, does
-  # not change where the request goes.) A host either side normalizes
-  # (case aside) differs: it errs towards refusing.
+  # Whether the runtime's `URL` gives `url` [URI]'s scheme, host and port,
+  # and no userinfo ([Workers.unsendable] refused [URI]'s, and an ASCII
+  # host's case is compared by ASCII rules only, as [URI#origin] does).
+  # (Its parsing differing in other parts, the path, does not change where
+  # the request goes.) A host either side normalizes (case aside) differs:
+  # it errs towards refusing.
   private def self.same_url?(url: URI) -> Bool
     js = begin
       JS.global.get("URL").construct(url.to_s)
     rescue JS::Error
       return false
     end
-    scheme = (url.scheme || "").downcase
+    scheme = URI.ascii_downcase(url.scheme)
     return false unless js.get("protocol").as_string == "#{scheme}:"
-    host = (url.host || "").downcase
+    host = URI.ascii_downcase(url.host || "")
     host = "[#{host}]" if host.include?(":")
     return false unless js.get("hostname").as_string == host
     js_port = js.get("port").as_string
     port = url.port || url.default_port
     return false unless (js_port.empty? ? url.default_port : js_port.to_i) == port
-    user = js.get("username").as_string
-    password = js.get("password").as_string
-    js_userinfo = password.empty? ? user : "#{user}:#{password}"
-    js_userinfo == (url.userinfo || "")
+    js.get("username").as_string.empty? && js.get("password").as_string.empty?
   end
 
   # Raises [Error] outside an event ([JS.in_event?], the test
@@ -427,11 +440,20 @@ module Workers
         end
         bytes = read_body(js, max_body_bytes)
         finished = true
-        return HTTP::Client::Response.new(status, "HTTP/1.1", headers, HTTP::Body.of(bytes), req.url, req)
+        return HTTP::Client::Response.new(status, "HTTP/1.1", decoded(headers), HTTP::Body.of(bytes), req.url, req)
       ensure
         controller.call("abort") unless finished
       end
     end
+  end
+
+  # `headers` without the fields that describe the encoded body when the
+  # runtime has decoded it (gzip or br, as its `fetch` does).
+  private def self.decoded(headers: HTTP::Headers) -> HTTP::Headers
+    encoding = headers["content-encoding"]
+    return headers if encoding.nil?
+    return headers unless ["gzip", "br"].include?(URI.ascii_downcase(encoding.strip))
+    headers.delete("content-encoding").delete("content-length")
   end
 
   # One request through the runtime's `fetch`, to its response's headers,
@@ -466,8 +488,13 @@ module Workers
     end
     done = false
     begin
+      promise = begin
+        JS.global.call("fetch", req.url.to_s, init)
+      rescue JS::Error => e
+        raise ArgumentError.new("the runtime refuses the request: #{e.message}")
+      end
       res = begin
-        JS.global.call("fetch", req.url.to_s, init).await
+        promise.await
       rescue JS::Error => e
         raise failure(e)
       end
@@ -478,13 +505,15 @@ module Workers
     end
   end
 
-  # [HTTP::Client]'s error for what the runtime's `fetch` threw.
-  private def self.failure(e: JS::Error) -> HTTP::Client::Error
-    case e.js_name
-    when "TypeError"
-      HTTP::Client::ConnectError.new("the subrequest failed: #{e.message}")
+  # The error for what the runtime's `fetch` rejected with, as workerd
+  # rejects: a `TypeError` for a request it refuses (a method token it
+  # does not know, a header name), an `Error` for the connection
+  # ("Network connection lost.", a host that does not resolve).
+  private def self.failure(e: JS::Error) -> Exception
+    if e.js_name == "TypeError"
+      ArgumentError.new("the runtime refuses the request: #{e.message}")
     else
-      HTTP::Client::Error.new("the subrequest failed: #{e.message}")
+      HTTP::Client::ConnectError.new("the subrequest failed: #{e.message}")
     end
   end
 
@@ -499,7 +528,7 @@ module Workers
       chunk = begin
         reader.call("read").await
       rescue JS::Error => e
-        raise failure(e)
+        raise HTTP::Client::ConnectError.new("the response's body failed: #{e.message}")
       end
       break if chunk.get("done").as_bool
       value = chunk.get("value")
