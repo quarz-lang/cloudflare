@@ -299,10 +299,10 @@ module Workers
     end
   end
 
-  # :nodoc:
   # Raises [Error] outside an event. (The bridge's after-scope is bound
-  # for a handler's task and those it spawns, and only there.)
-  def self.in_event!(what: String)
+  # for a handler's task and those it spawns, and only there: the test
+  # [JS.wait_until] makes.)
+  private def self.in_event!(what: String)
     return nil if JS::AFTER_SCOPE.value
     raise Error.new("#{what} outside an event: the runtime's I/O belongs to a request")
   end
