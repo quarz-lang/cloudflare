@@ -7,7 +7,9 @@
 //   node fetch.mjs path/to/app.mjs path/to/requests.json
 //
 // A request is `{"method", "url", "headers": [[name, value], ...],
-// "body"}`; only `url` is required.
+// "body"}`; only `url` is required. A header value is a ByteString, as
+// on the wire: UTF-8 text is written as its bytes, one character each
+// ("caf\u00c3\u00a9" for "café").
 import { registerHooks } from "node:module";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -43,6 +45,16 @@ if (!glue || !file) {
 process.argv.splice(1, process.argv.length - 1, glue);
 const { default: worker } = await import(pathToFileURL(glue).href);
 const requests = JSON.parse(await readFile(file, "utf8"));
+// A header value as JS has it, a ByteString (one character a byte), read
+// as the UTF-8 it carries on the wire (as is when it is not).
+function utf8(value) {
+  const bytes = Uint8Array.from(value, (c) => c.charCodeAt(0));
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return value;
+  }
+}
 const kept = [];
 const ctx = { waitUntil: (p) => kept.push(p) };
 for (const r of requests) {
@@ -61,9 +73,9 @@ for (const r of requests) {
   console.log(`  ${res.status}`);
   for (const [name, value] of res.headers) {
     if (name === "set-cookie") continue;
-    console.log(`  ${name}: ${value}`);
+    console.log(`  ${name}: ${utf8(value)}`);
   }
-  for (const c of res.headers.getSetCookie()) console.log(`  set-cookie: ${c}`);
+  for (const c of res.headers.getSetCookie()) console.log(`  set-cookie: ${utf8(c)}`);
   console.log(`  ${printable}`);
 }
 await Promise.allSettled(kept);

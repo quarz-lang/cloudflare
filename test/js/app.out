@@ -11,6 +11,10 @@ POST http://example.com/echo
   content-type: text/plain; charset=utf-8
   "Payload Too Large"
 POST http://example.com/echo
+  200
+  content-type: text/plain; charset=utf-8
+  "POST /echo path=/echo query= scheme=http ip=nil x-a=nil body=\"sixteen bytes!!!\""
+POST http://example.com/echo
   413
   content-type: text/plain; charset=utf-8
   "Payload Too Large"
@@ -51,3 +55,47 @@ GET https://example.com/missing
   404
   content-type: text/plain; charset=utf-8
   "Not Found"
+GET https://example.com/headers
+  200
+  content-type: text/plain; charset=utf-8
+  "x-u=\"café\" x-dup=[\"a, b\"]"
+GET https://example.com/headers
+  400
+  content-type: text/plain; charset=utf-8
+  "bad header"
+GET https://example.com/unicode-header
+  200
+  content-disposition: attachment; filename="日本.txt"
+  content-type: text/plain; charset=utf-8
+  x-name: café
+  "named"
+GET https://example.com/framing
+  200
+  content-type: text/plain; charset=utf-8
+  x-kept: yes
+  "abc"
+HEAD https://example.com/framing
+  200
+  content-length: 10
+  content-type: text/plain; charset=utf-8
+  x-kept: yes
+  ""
+GET https://example.com/reset
+  205
+  ""
+GET https://example.com/not-modified
+  304
+  content-length: 42
+  etag: "v1"
+  ""
+on_error: ArgumentError: invalid response header (a control character or a bad name) (/bad-header)
+GET https://example.com/bad-header
+  500
+  ""
+GET https://example.com/bad-error-status
+  500
+  ""
+on_error: NotImplementedError: a streamed response body (/stream)
+GET https://example.com/stream
+  500
+  ""

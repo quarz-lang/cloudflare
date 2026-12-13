@@ -30,7 +30,7 @@ Use a `quarz` built from Quarz's main (`cargo build --release` there).
 builds the programs of `test/js/` with `--js` and drives them under
 Node (25 or later) with its own Request, Response and Headers. It needs
 a Quarz built from main with its JSPI runtime (`cargo build --release
--p quarz-vm-jspi --target wasm32-wasip1` there), wasi-sdk and Binaryen,
+-p quarz-vm-jspi --features crypto --target wasm32-wasip1` there), wasi-sdk and Binaryen,
 as CI installs them.
 
 ## What to load, and when

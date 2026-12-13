@@ -21,7 +21,8 @@ jobs:
     timeout-minutes: 45
     env:
       # As Quarz's WebAssembly job pins them (its ci.yml at e88a4909): the
-      # archives' sha256, as their releases give them.
+      # archives' sha256, as their releases give them. A copy: when Quarz
+      # moves them, move these too.
       WASI_SDK: "34"
       WASI_SDK_SHA256: "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
       BINARYEN: "version_134.a"

@@ -2,6 +2,7 @@
   {"url": "https://example.com/echo?a=1&b=%20x", "headers": [["X-A", "one"], ["CF-Connecting-IP", "203.0.113.7"]]},
   {"method": "POST", "url": "http://example.com/echo", "body": "small body"},
   {"method": "POST", "url": "http://example.com/echo", "headers": [["Content-Length", "999"]], "body": "short"},
+  {"method": "POST", "url": "http://example.com/echo", "body": "sixteen bytes!!!"},
   {"method": "POST", "url": "http://example.com/echo", "body": "seventeen bytes!!"},
   {"url": "https://example.com/caf%C3%A9"},
   {"url": "https://example.com/bad%FF"},
@@ -11,5 +12,15 @@
   {"url": "https://example.com/teapot"},
   {"url": "https://example.com/raise"},
   {"url": "https://example.com/bad-status"},
-  {"url": "https://example.com/missing"}
+  {"url": "https://example.com/missing"},
+  {"url": "https://example.com/headers", "headers": [["X-U", "cafÃ©"], ["X-Dup", "a"], ["X-Dup", "b"]]},
+  {"url": "https://example.com/headers", "headers": [["X-U", "ÿþ"]]},
+  {"url": "https://example.com/unicode-header"},
+  {"url": "https://example.com/framing"},
+  {"method": "HEAD", "url": "https://example.com/framing"},
+  {"url": "https://example.com/reset"},
+  {"url": "https://example.com/not-modified"},
+  {"url": "https://example.com/bad-header"},
+  {"url": "https://example.com/bad-error-status"},
+  {"url": "https://example.com/stream"}
 ]

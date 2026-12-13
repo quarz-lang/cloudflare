@@ -22,6 +22,26 @@ app = HTTP.handler do |req|
     raise HTTP::Error.new(418, "short and stout")
   when "/raise"
     raise ArgumentError.new("the handler failed")
+  when "/headers"
+    HTTP::Server::Response.text("x-u=#{req.headers["x-u"].inspect} x-dup=#{req.headers.all("x-dup").inspect}")
+  when "/unicode-header"
+    HTTP::Server::Response.text("named").header("content-disposition", "attachment; filename=\"日本.txt\"")
+                                        .header("x-name", "café")
+  when "/framing"
+    res = HTTP::Server::Response.text("abc")
+    res.with(headers: res.headers.add("content-length", "10").add("transfer-encoding", "chunked")
+                                 .add("connection", "close").add("x-kept", "yes"))
+  when "/reset"
+    HTTP::Server::Response.new(205, HTTP::Headers.empty, HTTP::Content::Text.new("dropped"))
+  when "/not-modified"
+    HTTP::Server::Response.new(304, HTTP::Headers.empty.add("content-length", "42").add("etag", "\"v1\""),
+                               HTTP::Content::Empty)
+  when "/bad-header"
+    HTTP::Server::Response.new(200, HTTP::Headers.new([HTTP::Field.new("x-bad", "a\nb")]), HTTP::Content::Text.new("x"))
+  when "/bad-error-status"
+    raise HTTP::Error.new(99, "not a status")
+  when "/stream"
+    HTTP::Server::Response.new(200, HTTP::Headers.empty, HTTP::Content::Stream.new(->(w: HTTP::BodyWriter) { w.write("x") }))
   when "/bad-status"
     HTTP::Server::Response.new(99, HTTP::Headers.empty, HTTP::Content::Empty)
   else

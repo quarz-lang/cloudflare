@@ -37,18 +37,26 @@ module Workers
   # on Workers by changing that one call.
   #
   # - The request: its method, target, path and query from the URL, its
-  #   headers, `tls` from the URL's scheme, no `remote_address`; its
+  #   headers (as JS has them: sorted, a repeated field joined into one
+  #   value), `tls` from the URL's scheme, no `remote_address`; its
   #   [HTTP::Server::Request#client_ip] from `CF-Connecting-IP` when
   #   present (so [HTTP::Server::Request#remote_ip] is the client's).
   # - The body is read before the handler runs: a `Content-Length` over
   #   `max_body_bytes` answers 413 before anything is read, as does a body
   #   that grows past it.
   # - The response's headers go out as given (`Set-Cookie` repeated
-  #   included); 101, 204, 205 and 304 have no body.
+  #   included), but for the framing, which is the runtime's
+  #   (`Content-Length` is kept for HEAD and 304, as [HTTP::Server] keeps
+  #   it); 101, 204, 205 and 304 have no body.
   # - The handler's errors are answered as [HTTP::Server] answers them: an
   #   [HTTP::Error] with its status, another exception with a bare 500,
   #   reported to `on_error` (or to STDERR without it), as is an invalid
-  #   status or header.
+  #   status or header, and a response that cannot be sent.
+  #
+  # `max_response_bytes` and `write_timeout` are for a [HTTP::Content::Stream]
+  # body, which is not sent yet (it answers 500). [HTTP::Server::Request#client_ip]
+  # is taken from `CF-Connecting-IP` whoever sent the request: through a
+  # service binding, the calling Worker sets it.
   #
   # Called a second time, or inside a handler, it raises [RuntimeError];
   # outside a `--js` module, [NotImplementedError].
@@ -70,6 +78,11 @@ module Workers
       request_of(js, options.max_body_bytes)
     rescue HTTP::Error => e
       return to_js(refusal(e))
+    rescue StandardError => e
+      # (The request could not be read: its body's stream failed, the
+      # client gone.)
+      report(options, e, nil)
+      return to_js(HTTP::Server::Response.empty(500))
     end
     res = begin
       handler.call(req)
@@ -87,7 +100,14 @@ module Workers
       report(options, ArgumentError.new("invalid response header (a control character or a bad name)"), req)
       res = HTTP::Server::Response.empty(500)
     end
-    to_js(res)
+    begin
+      to_js(res, req.method == "HEAD")
+    rescue StandardError => e
+      # (What the response could not become: a body this cog cannot send
+      # yet, a header JS refused.)
+      report(options, e, req)
+      to_js(HTTP::Server::Response.empty(500))
+    end
   end
 
   # The answer to an [HTTP::Error], as [HTTP::Server] gives it: its status
@@ -131,8 +151,10 @@ module Workers
                               url.get("protocol").as_string == "https:", client_ip)
   end
 
-  # A JS `Headers` as [HTTP::Headers], in its order. (JS joins a field
-  # sent more than once into one value, with ", ".)
+  # A JS `Headers` as [HTTP::Headers], their values read as UTF-8 (a
+  # value that is not answers 400, as [HTTP::Server] does). JS gives the
+  # fields sorted by name, and one sent more than once as one value
+  # joined with ", ": the order and the repeats are not kept.
   private def self.headers_of(js: JS::Value) -> HTTP::Headers
     pairs = JS.global.get("Array").call("from", js)
     headers = HTTP::Headers.empty
@@ -140,7 +162,7 @@ module Workers
     i = 0
     while i < n
       pair = pairs[i]
-      headers = headers.add(pair[0].as_string, pair[1].as_string)
+      headers = headers.add(pair[0].as_string, from_byte_string(pair[1].as_string))
       i += 1
     end
     headers
@@ -162,7 +184,8 @@ module Workers
       break if chunk.get("done").as_bool
       piece = chunk.get("value").as_bytes
       if out.size + piece.size > max
-        reader.call("cancel")
+        # (Its promise caught: a rejection would be unhandled.)
+        reader.call("cancel").call("catch", JS.global.get("Boolean"))
         raise HTTP::PayloadTooLarge.new
       end
       out << piece
@@ -170,12 +193,45 @@ module Workers
     out.to_bytes
   end
 
-  # The response as a JS `Response`.
-  private def self.to_js(res: HTTP::Server::Response) -> JS::Value
+  # A header value as JS has it, a ByteString (one character a byte), as
+  # UTF-8 text: 400 when it is not.
+  private def self.from_byte_string(value: String) -> String
+    return value if value.ascii_only?
+    bytes = Bytes::Builder.new
+    value.codepoints.each { |c| bytes << c }
+    text = bytes.to_bytes.decode?
+    raise HTTP::BadRequest.new("bad header") if text.nil?
+    text
+  end
+
+  # A header value as JS sends it, a ByteString: its UTF-8 bytes, one
+  # character a byte, as [HTTP::Server] writes it.
+  private def self.to_byte_string(value: String) -> String
+    return value if value.ascii_only?
+    out = String::Builder.new
+    value.to_bytes.each { |b| out << b.chr }
+    out.to_s
+  end
+
+  # :nodoc:
+  # The fields a JS `Response` must not be given: the framing is the
+  # runtime's, as it is [HTTP::Server]'s, and `connection` is the
+  # connection's.
+  FRAMING = ["transfer-encoding", "connection"]
+
+  # The response as a JS `Response` (`head`: to a HEAD request).
+  private def self.to_js(res: HTTP::Server::Response, head: Bool = false) -> JS::Value
     headers = JS.global.get("Headers").construct
-    res.headers.entries.each { |f| headers.call("append", f.name, f.value) }
+    # (A Content-Length stays only where no body follows it, saying what
+    # the GET would send: HEAD and 304, as [HTTP::Server] keeps it.)
+    keep_length = head || res.status == 304
+    res.headers.entries.each do |f|
+      next if FRAMING.include?(f.name) || (f.name == "content-length" && !keep_length)
+      headers.call("append", f.name, to_byte_string(f.value))
+    end
     init = JS.object({"status" => res.status, "headers" => headers})
-    JS.global.get("Response").construct(body_bytes(res), init)
+    # (No body for HEAD, as [HTTP::Server] sends none.)
+    JS.global.get("Response").construct(head ? nil : body_bytes(res), init)
   end
 
   # The bytes of the response's body; nil for none, and for the statuses
