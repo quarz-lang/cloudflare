@@ -9,6 +9,12 @@ class WorkersTest < Test::Case
     assert_raise(NotImplementedError) { Cloudflare::Workers.serve(app) }
   end
 
+  def test_env_and_wait_until_outside_an_event_raise
+    e = assert_raise(Cloudflare::Workers::Error) { Cloudflare::Workers.env; nil }
+    assert_match(/outside an event/, e.message)
+    assert_raise(Cloudflare::Workers::Error) { Cloudflare::Workers.wait_until { puts "never" } }
+  end
+
   def test_fetch_outside_an_event_raises
     e = assert_raise(Cloudflare::Workers::Error) { Cloudflare::Workers.fetch("https://example.com/"); nil }
     assert_match(/outside an event/, e.message)

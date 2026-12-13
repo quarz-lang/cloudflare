@@ -4,8 +4,9 @@ require "js"
 # The Cloudflare Workers runtime, for a program built with
 # `quarz build --target wasm32-wasip1 --js` and deployed as a Worker
 # (quarz#1681): its requests served by an [HTTP::Handler], as
-# [HTTP::Server] serves them ([Workers.serve]), and its subrequests sent
-# as [HTTP::Client] sends them ([Workers.fetch]).
+# [HTTP::Server] serves them ([Workers.serve]), its subrequests sent as
+# [HTTP::Client] sends them ([Workers.fetch]), its bindings
+# ([Workers.env]) and its work after a response ([Workers.wait_until]).
 #
 # ```quarz no_run
 # app = HTTP::Router.build do |r|
@@ -73,7 +74,52 @@ module Workers
                  max_response_bytes: Int = 10_485_760, write_timeout: Duration = 30.seconds,
                  on_error: (shareable (Exception, HTTP::Server::Request?) -> Void)? = nil)
     options = Options.new(max_body_bytes, max_response_bytes, write_timeout, on_error)
-    JS.serve { |event| answer(handler, options, event.get("request")) }
+    JS.serve { |event| EVENT_ENV.with(event.get("env")) { answer(handler, options, event.get("request")) } }
+  end
+
+  # :nodoc:
+  # The deployment's `env` of the event [Workers.serve] is serving: bound
+  # for the handler's task and every task it spawns, [Workers.wait_until]'s
+  # included. (Quarz has no private constants: a program that binds it
+  # gives [Workers.env] what it bound.)
+  EVENT_ENV = Task::Local[JS::Value?].new(nil)
+
+  # The deployment's bindings (`env`: its variables and secrets, KV
+  # namespaces, R2 buckets, D1 databases, service bindings), as a JS
+  # object, for the event being served.
+  #
+  # ```quarz no_run
+  # greeting = Cloudflare::Workers.env.get("GREETING").as_string
+  # value = Cloudflare::Workers.env.get("KV").call("get", "key").await
+  # ```
+  #
+  # Typed wrappers for the bindings are to come; until then they are
+  # reached through [JS::Value]. A value read from it, as any JS value of
+  # an I/O object, is usable only within its request.
+  #
+  # Outside an event ([JS.in_event?]), or in one that [Workers.serve] is
+  # not serving (a program calling [JS.serve] itself), it raises [Error].
+  def self.env -> JS::Value
+    in_event!("Cloudflare::Workers.env")
+    env = EVENT_ENV.value
+    raise Error.new("Cloudflare::Workers.env in an event Cloudflare::Workers.serve is not serving") if env.nil?
+    env
+  end
+
+  # Starts `block` after the response, in the event's after-scope (the
+  # runtime's `ctx.waitUntil`, through [JS.wait_until]): the event ends
+  # when it has, within the runtime's limits (30 s after the response in
+  # production). It sees the event's [Task::Local] bindings, and
+  # [Workers.env].
+  #
+  # ```quarz no_run
+  # Cloudflare::Workers.wait_until { log_visit(path) }
+  # ```
+  #
+  # Outside an event ([JS.in_event?]) it raises [Error].
+  def self.wait_until(&block: shareable () -> Void) -> Void
+    in_event!("Cloudflare::Workers.wait_until")
+    JS.wait_until(&block)
   end
 
   # :nodoc:
