@@ -1,0 +1,12 @@
+# The application test/js/run.sh builds: this checkout of the cog, by
+# the patch below.
+[cog]
+name = "cloudflare-test-app"
+version = "0.0.0"
+module = "CloudflareTestApp"
+
+[dependencies]
+Cloudflare = { git = "https://github.com/quarz-lang/cloudflare", branch = "main" }
+
+[patch]
+Cloudflare = { path = "../../.." }

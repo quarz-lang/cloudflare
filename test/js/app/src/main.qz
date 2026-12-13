@@ -1,0 +1,82 @@
+# The program test/js/run.sh serves: one route per case of
+# Cloudflare::Workers.serve's mapping, driven by test/js/fetch.mjs with
+# the requests of test/js/app.requests.
+require "http"
+
+app = HTTP.handler do |req|
+  case req.path
+  when "/echo"
+    HTTP::Server::Response.text(
+      "#{req.method} #{req.target} path=#{req.path} query=#{req.query} scheme=#{req.scheme} " \
+      "ip=#{req.remote_ip.inspect} x-a=#{req.headers["x-a"].inspect} body=#{req.body.read.inspect}")
+  when "/café"
+    HTTP::Server::Response.text("decoded #{req.path}")
+  when "/cookies"
+    res = HTTP::Server::Response.text("two cookies")
+    res.with(headers: res.headers.add("set-cookie", "a=1").add("set-cookie", "b=2"))
+  when "/binary"
+    HTTP::Server::Response.bytes(Bytes[0, 1, 255], "application/octet-stream")
+  when "/no-content"
+    HTTP::Server::Response.new(204, HTTP::Headers.empty, HTTP::Content::Text.new("dropped"))
+  when "/teapot"
+    raise HTTP::Error.new(418, "short and stout")
+  when "/raise"
+    raise ArgumentError.new("the handler failed")
+  when "/headers"
+    HTTP::Server::Response.text("x-u=#{req.headers["x-u"].inspect} x-dup=#{req.headers.all("x-dup").inspect}")
+  when "/unicode-header"
+    HTTP::Server::Response.text("named").header("content-disposition", "attachment; filename=\"日本.txt\"")
+                                        .header("x-name", "café")
+  when "/framing"
+    res = HTTP::Server::Response.text("abc")
+    res.with(headers: res.headers.add("content-length", "10").add("transfer-encoding", "chunked")
+                                 .add("connection", "close").add("x-kept", "yes"))
+  when "/reset"
+    HTTP::Server::Response.new(205, HTTP::Headers.empty, HTTP::Content::Text.new("dropped"))
+  when "/not-modified"
+    HTTP::Server::Response.new(304, HTTP::Headers.empty.add("content-length", "42").add("etag", "\"v1\""),
+                               HTTP::Content::Empty)
+  when "/bad-header"
+    HTTP::Server::Response.new(200, HTTP::Headers.new([HTTP::Field.new("x-bad", "a\nb")]), HTTP::Content::Text.new("x"))
+  when "/bad-error-status"
+    raise HTTP::Error.new(99, "not a status")
+  when "/stream"
+    HTTP::Server::Response.stream do |w|
+      w.write("x")
+      Task.sleep(10.ms)
+      w.write("y")
+    end
+  when "/stream-big"
+    HTTP::Server::Response.stream { |w| 3.times { w.write("0123456789" * 10) } }
+  when "/text-big"
+    HTTP::Server::Response.text("0123456789" * 30)
+  when "/stream-stall"
+    HTTP::Server::Response.stream do |w|
+      w.write("a")
+      Task.sleep(5.seconds)
+      w.write("b")
+    end
+  when "/stream-raises"
+    HTTP::Server::Response.stream do |w|
+      w.write("a")
+      raise ArgumentError.new("stream broke")
+    end
+  when "/no-content-with-length"
+    HTTP::Server::Response.empty(204).header("content-length", "5")
+  when "/not-modified-bare"
+    HTTP::Server::Response.empty(304)
+  when "/reset-text"
+    HTTP::Server::Response.text("dropped", 205)
+  when "/stream-with-length"
+    HTTP::Server::Response.stream { |w| w.write("abc") }.header("content-length", "3")
+  when "/bad-status"
+    HTTP::Server::Response.new(99, HTTP::Headers.empty, HTTP::Content::Empty)
+  else
+    HTTP::Server::Response.not_found
+  end
+end
+
+Cloudflare::Workers.serve(app, max_body_bytes: 16, max_response_bytes: 256, write_timeout: 200.ms,
+                          on_error: ->(e: Exception, req: HTTP::Server::Request?) {
+                            STDOUT.puts "on_error: #{e.class.name}: #{e.message} (#{req ? req.path : "-"})"
+                          })

@@ -1,0 +1,243 @@
+require "http"
+require "js"
+
+# The Cloudflare Workers runtime, for a program built with
+# `quarz build --target wasm32-wasip1 --js` and deployed as a Worker
+# (quarz#1681): its requests served by an [HTTP::Handler], as
+# [HTTP::Server] serves them.
+#
+# ```quarz no_run
+# app = HTTP::Router.build do |r|
+#   r.get("/hello/{name}") { |req| HTTP::Server::Response.text("hello, #{req.params["name"]}") }
+# end
+# Cloudflare::Workers.serve(app)
+# ```
+#
+# What it means for a program:
+# - The glue `quarz build --js` writes keeps a pool of instances of the
+#   program, each taking one request at a time (Quarz's docs/04). Top-level
+#   state (constants, an `Atom`) is per instance: a cache, never the
+#   truth shared between requests.
+# - A JS value of an I/O object (a request's body, a subrequest's
+#   response) is usable only within the request that made it.
+# - CPU time is counted per request, and an instance's start is charged
+#   to the request that made it: a cold start may exceed the Free plan's
+#   10 ms.
+# - workerd freezes the clock during a request in production (not
+#   locally).
+# - Dropped instances count against the isolate's 128 MB until the
+#   garbage collector frees them.
+module Workers
+  # Serves the Worker's requests with `handler`, as [HTTP::Server] would:
+  # each request becomes an [HTTP::Server::Request], and the handler's
+  # [HTTP::Server::Response] the answer. Unlike [HTTP::Server#serve], it
+  # returns at once: it registers the handler (`JS.serve`), and requests
+  # come once the program's top level has ended, so call it last. An
+  # application written for [HTTP::Server] (a router, bezel, rotor) runs
+  # on Workers by changing that one call.
+  #
+  # - The request: its method, target, path and query from the URL, its
+  #   headers (as the runtime gives them: sorted, a repeated field joined
+  #   into one value, a value read as UTF-8 with U+FFFD for a byte that is
+  #   not), `tls` from the URL's scheme, no `remote_address`; its
+  #   [HTTP::Server::Request#client_ip] from `CF-Connecting-IP` when
+  #   present (so [HTTP::Server::Request#remote_ip] is the client's).
+  # - The body is read before the handler runs: a `Content-Length` over
+  #   `max_body_bytes` answers 413 before anything is read, as does a body
+  #   that grows past it.
+  # - The response's headers go out as given (`Set-Cookie` repeated
+  #   included), their values as UTF-8, but for the framing, which is the
+  #   runtime's (`Content-Length` is kept, or given, for HEAD and 304, as
+  #   [HTTP::Server] does); 101, 204, 205 and 304 have no body.
+  # - The response's body is sent whole ([HTTP::Content#to_bytes]): a
+  #   [HTTP::Content::Stream]'s procedure runs to its end first, so
+  #   server-sent events do not stream. A body past `max_response_bytes`,
+  #   or a Stream that waits longer than `write_timeout` for its next
+  #   write (stricter than [HTTP::Server], which leaves that unbounded),
+  #   gives a bare 500, reported. (HEAD does not run a Stream nor check
+  #   the limit: it answers with the body's length.)
+  # - The handler's errors are answered as [HTTP::Server] answers them
+  #   ([HTTP::Server.handle]): an [HTTP::Error] with its status, another
+  #   exception with a bare 500, reported to `on_error` (or to STDERR
+  #   without it), as is an invalid status or header, and a response that
+  #   cannot be sent.
+  #
+  # [HTTP::Server::Request#client_ip]
+  # is taken from `CF-Connecting-IP` whoever sent the request: through a
+  # service binding, the calling Worker sets it.
+  #
+  # Called a second time, or inside a handler, it raises [RuntimeError];
+  # outside a `--js` module, [NotImplementedError].
+  def self.serve(handler: HTTP::Handler, *, max_body_bytes: Int = 1_048_576,
+                 max_response_bytes: Int = 10_485_760, write_timeout: Duration = 30.seconds,
+                 on_error: (shareable (Exception, HTTP::Server::Request?) -> Void)? = nil)
+    options = Options.new(max_body_bytes, max_response_bytes, write_timeout, on_error)
+    JS.serve { |event| answer(handler, options, event.get("request")) }
+  end
+
+  # :nodoc:
+  # What [Workers.serve] was given, for each request.
+  data Options = (max_body_bytes: Int, max_response_bytes: Int, write_timeout: Duration,
+                  on_error: (shareable (Exception, HTTP::Server::Request?) -> Void)?)
+
+  # :nodoc:
+  # What names this cog in what goes to STDERR.
+  SOURCE = "Cloudflare::Workers"
+
+  # The JS `Response` to the JS `Request` `js`: the handler's answer as
+  # [HTTP::Server.handle] gives it, as [HTTP::Server] does.
+  private def self.answer(handler: HTTP::Handler, options: Options, js: JS::Value) -> JS::Value
+    req = begin
+      request_of(js, options.max_body_bytes)
+    rescue HTTP::Error => e
+      refused = e.response
+      # (Its text whole, whatever `max_response_bytes`: a refusal is
+      # this cog's, not the handler's.)
+      text = case refused.body
+             in HTTP::Content::Text(text:) then text.to_bytes
+             in HTTP::Content::Empty then nil
+             in HTTP::Content::Binary(bytes:) then bytes
+             in HTTP::Content::Stream then nil
+             end
+      return to_js(refused, text, js.get("method").as_string == "HEAD")
+    rescue StandardError => e
+      # (The request could not be read: its body's stream failed, the
+      # client gone.)
+      HTTP::Server.report(e, nil, on_error: options.on_error, source: SOURCE)
+      return to_js(HTTP::Server::Response.empty(500))
+    end
+    res = HTTP::Server.handle(handler, req, on_error: options.on_error, source: SOURCE).response
+    head = req.method == "HEAD"
+    begin
+      to_js(res, head ? nil : body_bytes(res, options), head)
+    rescue StandardError, SystemStackError, NoMemoryError => e
+      # (As [HTTP::Server.handle] catches them from a handler.) (What the
+      # response could not become: a body past
+      # `max_response_bytes`, a Stream that stalled past `write_timeout`
+      # or raised, a header JS refused.)
+      HTTP::Server.report(e, req, on_error: options.on_error, source: SOURCE)
+      to_js(HTTP::Server::Response.empty(500))
+    end
+  end
+
+  # The JS `Request` as an [HTTP::Server::Request], its body read under
+  # `max`.
+  private def self.request_of(js: JS::Value, max: Int) -> HTTP::Server::Request
+    url = JS.global.get("URL").construct(js.get("url"))
+    raw_path = url.get("pathname").as_string
+    search = url.get("search").as_string
+    query = search.start_with?("?") ? search[1..] : search
+    path = HTTP.percent_decode(raw_path)
+    raise HTTP::BadRequest.new("bad request target") if path.nil?
+    target = query.empty? ? raw_path : "#{raw_path}?#{query}"
+    headers = headers_of(js.get("headers"))
+    body = body_of(js, headers, max)
+    client_ip = headers["cf-connecting-ip"]
+    HTTP::Server::Request.new(js.get("method").as_string, target, path, query, "HTTP/1.1", headers,
+                              HTTP::Body.of(body), nil, {}, HTTP::Proxies.none, false,
+                              url.get("protocol").as_string == "https:", client_ip)
+  end
+
+  # A JS `Headers` as [HTTP::Headers]. The runtime gives the values
+  # read as UTF-8, a byte that is not becoming U+FFFD (so a value that is
+  # not UTF-8 is not refused, as [HTTP::Server] refuses it); a control
+  # character answers 400, as there. It gives the fields sorted by name,
+  # and one sent more than once as one value joined with ", ": the order
+  # and the repeats are not kept.
+  private def self.headers_of(js: JS::Value) -> HTTP::Headers
+    pairs = JS.global.get("Array").call("from", js)
+    headers = HTTP::Headers.empty
+    n = pairs.get("length").as_int
+    i = 0
+    while i < n
+      pair = pairs[i]
+      value = pair[1].as_string
+      raise HTTP::BadRequest.new("bad header value") if value.match?(CONTROL)
+      headers = headers.add(pair[0].as_string, value)
+      i += 1
+    end
+    headers
+  end
+
+  # The request's body, read whole under `max` bytes: 413 for a declared
+  # length over it before reading, and for a body that grows past it.
+  private def self.body_of(js: JS::Value, headers: HTTP::Headers, max: Int) -> Bytes
+    stream = js.get("body")
+    return Bytes.new if stream.null? || stream.undefined?
+    length = headers["content-length"]
+    if length && length.match?(/\A[0-9]{1,18}\z/) && length.to_i > max
+      raise HTTP::PayloadTooLarge.new
+    end
+    reader = stream.call("getReader")
+    out = Bytes::Builder.new
+    loop do
+      chunk = reader.call("read").await
+      break if chunk.get("done").as_bool
+      piece = chunk.get("value").as_bytes
+      if out.size + piece.size > max
+        # (Its promise caught: a rejection would be unhandled.)
+        reader.call("cancel").call("catch", JS.global.get("Boolean"))
+        raise HTTP::PayloadTooLarge.new
+      end
+      out << piece
+    end
+    out.to_bytes
+  end
+
+  # :nodoc:
+  # The fields a JS `Response` must not be given: the framing is the
+  # runtime's, and the connection too (where [HTTP::Server] keeps a
+  # handler's `Connection`, the runtime owns the connection).
+  FRAMING = ["transfer-encoding", "connection"]
+
+  # :nodoc:
+  # What a request header's value may not hold, as [HTTP::Server]
+  # refuses it: a control character but HTAB. (A copy of std's
+  # `HTTP::CONTROL`, which is :nodoc:.)
+  CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
+
+  # The response as a JS `Response`, with `body` (`head`: to a HEAD
+  # request). Its header values go as they are: the runtime writes them as
+  # UTF-8.
+  private def self.to_js(res: HTTP::Server::Response, body: Bytes? = nil, head: Bool = false) -> JS::Value
+    headers = JS.global.get("Headers").construct
+    s = res.status
+    no_body = s == 101 || s == 204
+    # (As [HTTP::Server]'s `response_head`: a Content-Length stays only
+    # where no body follows it, saying what the GET would send (HEAD,
+    # 304), and never on a status that has no body, nor on a Stream. For
+    # HEAD without one, the body's own, but for a 304, which has none of
+    # its own, and a 205, which this cog sends without its body; the
+    # runtime frames every other.)
+    keep_length = (head || s == 304) && !no_body && !res.body.is_a?(HTTP::Content::Stream)
+    length = keep_length ? res.headers["content-length"] : nil
+    res.headers.entries.each do |f|
+      next if FRAMING.include?(f.name) || f.name == "content-length"
+      headers.call("append", f.name, f.value)
+    end
+    if length
+      headers.call("append", "content-length", length)
+    elsif head && !no_body && s != 304 && s != 205
+      own = case res.body
+            in HTTP::Content::Empty then 0
+            in HTTP::Content::Text(text:) then text.bytesize
+            in HTTP::Content::Binary(bytes:) then bytes.size
+            in HTTP::Content::Stream then nil
+            end
+      headers.call("append", "content-length", own.to_s) if own
+    end
+    init = JS.object({"status" => s, "headers" => headers})
+    # (No body for HEAD, as [HTTP::Server] sends none.)
+    JS.global.get("Response").construct(head ? nil : body, init)
+  end
+
+  # The bytes of the response's body, whole ([HTTP::Content#to_bytes]
+  # under `max_response_bytes` and `write_timeout`); nil for none, and for
+  # the statuses that have none (101, 204, 205, 304).
+  private def self.body_bytes(res: HTTP::Server::Response, options: Options) -> Bytes?
+    s = res.status
+    return nil if s == 101 || s == 204 || s == 205 || s == 304
+    return nil if res.body.is_a?(HTTP::Content::Empty)
+    res.body.to_bytes(max_bytes: options.max_response_bytes, timeout: options.write_timeout)
+  end
+end

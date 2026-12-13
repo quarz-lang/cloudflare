@@ -1,0 +1,96 @@
+# Tests the cog against Quarz's main branch, built from source.
+# The tests that need JS (test/js/run.sh) build with `--js`: they need
+# the JSPI runtime built for wasm32-wasip1, wasi-sdk, Binaryen and Node
+# 25 or later, set up as Quarz's own WebAssembly job does.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Weekly, so that a change on Quarz's main that breaks the cog shows.
+    - cron: "41 4 * * 1"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # As Quarz's WebAssembly job pins them (its ci.yml at e88a4909): the
+      # archives' sha256, as their releases give them. A copy: when Quarz
+      # moves them, move these too.
+      WASI_SDK: "34"
+      WASI_SDK_SHA256: "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4"
+      BINARYEN: "version_134.a"
+      BINARYEN_SHA256: "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd"
+    steps:
+      - name: Check out this cog
+        uses: actions/checkout@v7
+      - name: Check out Quarz (main), to build it
+        uses: actions/checkout@v7
+        with:
+          repository: quarz-lang/quarz
+          path: .quarz
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .quarz
+      - name: Build Quarz
+        run: |
+          cargo build --release --manifest-path .quarz/Cargo.toml
+          echo "$GITHUB_WORKSPACE/.quarz/target/release" >> "$GITHUB_PATH"
+      - name: Check
+        run: quarz check
+      - name: Test (interpreted)
+        run: quarz test
+      - name: Test (compiled)
+        run: quarz test --release
+      - name: Doc examples
+        run: quarz test --doc
+      - name: Docs
+        run: quarz doc --check
+      - uses: actions/cache@v6
+        id: wasm-tools
+        with:
+          path: ~/.wasm-tools
+          key: wasm-tools-${{ env.WASI_SDK }}-${{ env.BINARYEN }}
+      - name: Download the wasm tools
+        if: steps.wasm-tools.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          t=~/.wasm-tools && rm -rf "$t" && mkdir -p "$t"/wasi-sdk "$t"/binaryen
+          dl=$(mktemp -d)
+          # get URL SHA256 DIR: download to a file, check its digest, then
+          # extract it.
+          get() {
+            local f="$dl/$(basename "$1")"
+            curl -sSfL --retry 5 --retry-all-errors --retry-delay 10 -o "$f" "$1"
+            echo "$2  $f" | sha256sum -c -
+            tar -xf "$f" --strip-components=1 -C "$3"
+          }
+          get "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$WASI_SDK/wasi-sdk-$WASI_SDK.0-x86_64-linux.tar.gz" \
+            "$WASI_SDK_SHA256" "$t"/wasi-sdk
+          get "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-x86_64-linux.tar.gz" \
+            "$BINARYEN_SHA256" "$t"/binaryen
+          rm -rf "$dl"
+      - name: Put the wasm tools on the path
+        run: |
+          echo "WASI_SDK_PATH=$HOME/.wasm-tools/wasi-sdk" >> "$GITHUB_ENV"
+          echo "$HOME/.wasm-tools/binaryen/bin" >> "$GITHUB_PATH"
+      - name: Build Quarz's JSPI runtime
+        # (`quarz build --js` finds it beside the host's build.)
+        run: cargo build --release --manifest-path .quarz/Cargo.toml -p quarz-vm-jspi --features crypto --target wasm32-wasip1
+      - uses: actions/setup-node@v7
+        with:
+          # (JSPI, which `--js` modules switch tasks with, is on by
+          # default from Node 25.)
+          node-version: "26"
+      - name: Test (JS, built with --js)
+        run: test/js/run.sh

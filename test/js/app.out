@@ -1,0 +1,154 @@
+GET https://example.com/echo?a=1&b=%20x
+  200
+  content-type: text/plain; charset=utf-8
+  "GET /echo?a=1&b=%20x path=/echo query=a=1&b=%20x scheme=https ip=\"203.0.113.7\" x-a=\"one\" body=\"\""
+POST http://example.com/echo
+  200
+  content-type: text/plain; charset=utf-8
+  "POST /echo path=/echo query= scheme=http ip=nil x-a=nil body=\"small body\""
+POST http://example.com/echo
+  413
+  content-type: text/plain; charset=utf-8
+  "Payload Too Large"
+POST http://example.com/echo
+  200
+  content-type: text/plain; charset=utf-8
+  "POST /echo path=/echo query= scheme=http ip=nil x-a=nil body=\"sixteen bytes!!!\""
+POST http://example.com/echo
+  413
+  content-type: text/plain; charset=utf-8
+  "Payload Too Large"
+GET https://example.com/caf%C3%A9
+  200
+  content-type: text/plain; charset=utf-8
+  "decoded /café"
+GET https://example.com/bad%FF
+  400
+  content-type: text/plain; charset=utf-8
+  "bad request target"
+GET https://example.com/cookies
+  200
+  content-type: text/plain; charset=utf-8
+  set-cookie: a=1
+  set-cookie: b=2
+  "two cookies"
+GET https://example.com/binary
+  200
+  content-type: application/octet-stream
+  bytes 0,1,255
+GET https://example.com/no-content
+  204
+  ""
+GET https://example.com/teapot
+  418
+  content-type: text/plain; charset=utf-8
+  "short and stout"
+on_error: ArgumentError: the handler failed (/raise)
+GET https://example.com/raise
+  500
+  ""
+on_error: ArgumentError: invalid response status 99 (/bad-status)
+GET https://example.com/bad-status
+  500
+  ""
+GET https://example.com/missing
+  404
+  content-type: text/plain; charset=utf-8
+  "Not Found"
+GET https://example.com/headers
+  200
+  content-type: text/plain; charset=utf-8
+  "x-u=\"café\" x-dup=[\"a, b\"]"
+GET https://example.com/headers
+  200
+  content-type: text/plain; charset=utf-8
+  "x-u=\"��\" x-dup=[]"
+GET https://example.com/headers
+  200
+  content-type: text/plain; charset=utf-8
+  "x-u=\"日\" x-dup=[]"
+GET https://example.com/headers
+  400
+  content-type: text/plain; charset=utf-8
+  "bad header value"
+GET https://example.com/unicode-header
+  200
+  content-disposition: attachment; filename="日本.txt"
+  content-type: text/plain; charset=utf-8
+  x-name: café
+  "named"
+GET https://example.com/framing
+  200
+  content-type: text/plain; charset=utf-8
+  x-kept: yes
+  "abc"
+HEAD https://example.com/framing
+  200
+  content-length: 10
+  content-type: text/plain; charset=utf-8
+  x-kept: yes
+  ""
+GET https://example.com/reset
+  205
+  ""
+GET https://example.com/not-modified
+  304
+  content-length: 42
+  etag: "v1"
+  ""
+on_error: ArgumentError: invalid response header (a control character or a bad name) (/bad-header)
+GET https://example.com/bad-header
+  500
+  ""
+GET https://example.com/bad-error-status
+  500
+  ""
+GET https://example.com/stream
+  200
+  "xy"
+HEAD https://example.com/echo
+  200
+  content-length: 64
+  content-type: text/plain; charset=utf-8
+  ""
+HEAD https://example.com/no-content-with-length
+  204
+  ""
+HEAD https://example.com/stream
+  200
+  ""
+on_error: HTTP::BodyWriter::TooLarge: the body is over 256 bytes (/stream-big)
+GET https://example.com/stream-big
+  500
+  ""
+on_error: HTTP::BodyWriter::TooLarge: the body is over 256 bytes (/text-big)
+GET https://example.com/text-big
+  500
+  ""
+on_error: Task::Timeout: timed out (/stream-stall)
+GET https://example.com/stream-stall
+  500
+  ""
+on_error: ArgumentError: stream broke (/stream-raises)
+GET https://example.com/stream-raises
+  500
+  ""
+HEAD https://example.com/not-modified-bare
+  304
+  ""
+HEAD https://example.com/reset-text
+  205
+  content-type: text/plain; charset=utf-8
+  ""
+HEAD https://example.com/stream-with-length
+  200
+  ""
+HEAD https://example.com/bad%FF
+  400
+  content-length: 18
+  content-type: text/plain; charset=utf-8
+  ""
+GET https://example.com/headers
+  200
+  content-type: text/plain; charset=utf-8
+  "x-u=\"﻿bom\" x-dup=[]"
