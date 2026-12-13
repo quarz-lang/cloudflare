@@ -1,0 +1,98 @@
+# The program of test/workerd/run.sh: the cog's Workers.serve, with one
+# route per check (quarz#1681's acceptance probes (a)-(d), P1, P2's short
+# case, P4 and the request timeout, moved here from Quarz's
+# tools/workerd-acceptance, and the cog's own API on the runtime).
+require "http"
+
+# This instance's requests so far.
+HITS = Atom.new(0)
+
+# A JS timer's promise, awaited in the request (workerd's `scheduler.wait`).
+def wait(ms: Int) -> Void
+  JS.global.get("scheduler").call("wait", ms).await
+  nil
+end
+
+# A subrequest through the service binding UP: its body's text.
+def up(path: String) -> String
+  r = Cloudflare::Workers.env.get("UP").call("fetch", "http://up#{path}").await
+  r.call("text").await.as_string
+end
+
+def text(body: String) -> HTTP::Server::Response = HTTP::Server::Response.text(body)
+
+# What a Workers.fetch gives (its status, final URL, the encoding fields
+# and the body), or the error's class and message.
+def fetched(url: String, *, method: String = "GET", max_redirects: Int = 10) -> String
+  res = Cloudflare::Workers.fetch(url, method: method, max_redirects: max_redirects)
+  "#{res.status} #{res.url} ce=#{res.headers["content-encoding"].inspect} " \
+    "cl=#{res.headers["content-length"].inspect} #{res.body.read}"
+rescue => e
+  "#{e.class.name}: #{e.message}"
+end
+
+app = HTTP.handler do |req|
+  n = HITS.update { |c| c + 1 }
+  case req.path
+  when "/ready"
+    text("ready")
+  when "/await"
+    # (a), (b), (c), (d): a promise made and awaited in this request.
+    wait(20)
+    text("awaited #{n}")
+  when "/up"
+    # P1: a subrequest through a service binding, from Workers.env.
+    text("up said #{up("/")}")
+  when "/after"
+    # P2: Workers.wait_until's block after the response, with the event's env.
+    Cloudflare::Workers.wait_until do
+      wait(500)
+      STDOUT.puts "after ran: #{Cloudflare::Workers.env.get("GREETING").as_string}"
+    end
+    text("queued")
+  when "/busy"
+    # P4: a subrequest's settlement gets in while another task is busy.
+    done = Atom.new(false)
+    t = Task.spawn do
+      up("/")
+      done.set(true)
+    end
+    turns = 0
+    until done.get || turns >= 1_000_000
+      Task.yield
+      turns += 1
+    end
+    t.await
+    text("settled while busy: #{turns < 1_000_000}")
+  when "/hang"
+    # QUARZ_REQUEST_TIMEOUT: a promise that never settles. workerd
+    # cancels the request as hung without aborting its signal; the
+    # timeout answers 504 and frees the instance.
+    JS.global.get("Promise").construct(JS.global.get("Object")).await
+    text("settled")
+  when "/ua"
+    # The client's User-Agent, as std has it, for run.sh to compare.
+    text(HTTP::Client::USER_AGENT)
+  when "/env"
+    text(Cloudflare::Workers.env.get("GREETING").as_string)
+  when "/fetch"
+    # Workers.fetch through the runtime's fetch (the global outbound is
+    # the `up` service): a redirect followed by the cog (the final URL is
+    # its; with max_redirects 0 the 302 itself), a gzip body decoded by
+    # the runtime and its fields removed by the cog.
+    text("#{fetched("http://up.test/redirect")} | #{fetched("http://up.test/redirect", max_redirects: 0)}")
+  when "/fetch-gzip"
+    text(fetched("http://up.test/gzip"))
+  when "/fetch-refused"
+    # Refused by the cog before anything is sent, and by the runtime.
+    text("#{fetched("http://up.test\\@other.test/")} | #{fetched("http://up.test/", method: "FOO")}")
+  when "/fetch-down"
+    # A connection the runtime cannot make: the `down` service is a
+    # closed port.
+    text(fetched("http://down.test/"))
+  else
+    text("no #{req.path}")
+  end
+end
+
+Cloudflare::Workers.serve(app)

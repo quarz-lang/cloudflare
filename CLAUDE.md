@@ -32,6 +32,10 @@ Node (25 or later) with its own Request, Response and Headers. It needs
 a Quarz built from main with its JSPI runtime (`cargo build --release
 -p quarz-vm-jspi --features crypto --target wasm32-wasip1` there), wasi-sdk and Binaryen,
 as CI installs them.
+`test/workerd/run.sh path/to/quarz path/to/workerd` runs the program of
+`test/workerd/` on a local workerd (the runtime itself, with the glue's
+pool), not in CI yet: run it after a change to how the cog serves or
+fetches, and for a new workerd or compatibility date.
 
 ## What to load, and when
 

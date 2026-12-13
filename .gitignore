@@ -4,3 +4,5 @@
 /Cog.local.toml
 # test/js/app's lock: it resolves this checkout by its [patch].
 /test/js/app/Cog.lock
+# test/workerd/app's lock, likewise.
+/test/workerd/app/Cog.lock
