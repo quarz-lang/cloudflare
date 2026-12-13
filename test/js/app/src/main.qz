@@ -1,0 +1,35 @@
+# The program test/js/run.sh serves: one route per case of
+# Cloudflare::Workers.serve's mapping, driven by test/js/fetch.mjs with
+# the requests of test/js/app.requests.
+require "http"
+
+app = HTTP.handler do |req|
+  case req.path
+  when "/echo"
+    HTTP::Server::Response.text(
+      "#{req.method} #{req.target} path=#{req.path} query=#{req.query} scheme=#{req.scheme} " \
+      "ip=#{req.remote_ip.inspect} x-a=#{req.headers["x-a"].inspect} body=#{req.body.read.inspect}")
+  when "/café"
+    HTTP::Server::Response.text("decoded #{req.path}")
+  when "/cookies"
+    res = HTTP::Server::Response.text("two cookies")
+    res.with(headers: res.headers.add("set-cookie", "a=1").add("set-cookie", "b=2"))
+  when "/binary"
+    HTTP::Server::Response.bytes(Bytes[0, 1, 255], "application/octet-stream")
+  when "/no-content"
+    HTTP::Server::Response.new(204, HTTP::Headers.empty, HTTP::Content::Text.new("dropped"))
+  when "/teapot"
+    raise HTTP::Error.new(418, "short and stout")
+  when "/raise"
+    raise ArgumentError.new("the handler failed")
+  when "/bad-status"
+    HTTP::Server::Response.new(99, HTTP::Headers.empty, HTTP::Content::Empty)
+  else
+    HTTP::Server::Response.not_found
+  end
+end
+
+Cloudflare::Workers.serve(app, max_body_bytes: 16,
+                          on_error: ->(e: Exception, req: HTTP::Server::Request?) {
+                            STDOUT.puts "on_error: #{e.class.name}: #{e.message} (#{req ? req.path : "-"})"
+                          })

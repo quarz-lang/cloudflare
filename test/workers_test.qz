@@ -1,0 +1,11 @@
+require "test"
+require "http"
+
+# What runs on the host: outside a `--js` module the bridge raises, so
+# serving does. What needs JS is test/js/run.sh's.
+class WorkersTest < Test::Case
+  def test_serve_outside_js_raises
+    app = HTTP.handler { |req| HTTP::Server::Response.text(req.path) }
+    assert_raise(NotImplementedError) { Cloudflare::Workers.serve(app) }
+  end
+end

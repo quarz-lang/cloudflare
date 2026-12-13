@@ -1,0 +1,53 @@
+GET https://example.com/echo?a=1&b=%20x
+  200
+  content-type: text/plain; charset=utf-8
+  "GET /echo?a=1&b=%20x path=/echo query=a=1&b=%20x scheme=https ip=\"203.0.113.7\" x-a=\"one\" body=\"\""
+POST http://example.com/echo
+  200
+  content-type: text/plain; charset=utf-8
+  "POST /echo path=/echo query= scheme=http ip=nil x-a=nil body=\"small body\""
+POST http://example.com/echo
+  413
+  content-type: text/plain; charset=utf-8
+  "Payload Too Large"
+POST http://example.com/echo
+  413
+  content-type: text/plain; charset=utf-8
+  "Payload Too Large"
+GET https://example.com/caf%C3%A9
+  200
+  content-type: text/plain; charset=utf-8
+  "decoded /café"
+GET https://example.com/bad%FF
+  400
+  content-type: text/plain; charset=utf-8
+  "bad request target"
+GET https://example.com/cookies
+  200
+  content-type: text/plain; charset=utf-8
+  set-cookie: a=1
+  set-cookie: b=2
+  "two cookies"
+GET https://example.com/binary
+  200
+  content-type: application/octet-stream
+  bytes 0,1,255
+GET https://example.com/no-content
+  204
+  ""
+GET https://example.com/teapot
+  418
+  content-type: text/plain; charset=utf-8
+  "short and stout"
+on_error: ArgumentError: the handler failed (/raise)
+GET https://example.com/raise
+  500
+  ""
+on_error: ArgumentError: invalid response status 99 (/bad-status)
+GET https://example.com/bad-status
+  500
+  ""
+GET https://example.com/missing
+  404
+  content-type: text/plain; charset=utf-8
+  "Not Found"

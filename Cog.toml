@@ -1,0 +1,6 @@
+[cog]
+name = "cloudflare"
+version = "0.1.0"
+module = "Cloudflare"
+documentation = "https://cloudflare.api.quarz.dev"
+repository = "https://github.com/quarz-lang/cloudflare"
