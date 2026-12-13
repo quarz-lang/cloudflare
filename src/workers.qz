@@ -282,6 +282,15 @@ module Workers
   #   itself, an [HTTP::Client::ConnectError]; one it knows goes out in
   #   capitals (`patch` as `PATCH`), while the response's `request` keeps
   #   it as given.
+  # - The runtime parses the URL again, by the WHATWG rules: a URL it
+  #   reads otherwise than [URI] (its scheme, host, port or userinfo: a
+  #   `\` in the authority, a percent-encoded or non-ASCII host) raises
+  #   [ArgumentError], and a redirect to one
+  #   [HTTP::Client::RedirectError], as the request would go elsewhere
+  #   than where [URI] and the redirect rules say.
+  # - An `Upgrade` field raises [ArgumentError] (the runtime would start a
+  #   WebSocket handshake), as do a negative `max_redirects` or
+  #   `max_body_bytes`.
   # - The response's headers are as the runtime gives them: values read
   #   as UTF-8 with U+FFFD for a byte that is not (where [HTTP::Client]
   #   raises [HTTP::Client::ProtocolError]), sorted by name, a repeated
@@ -316,9 +325,11 @@ module Workers
               in Nil then HTTP::Content::Empty
               end
     req = HTTP::Client::Request.new(method, url, headers: headers, body: content)
+    raise ArgumentError.new("max_redirects is negative: #{max_redirects}") if max_redirects < 0
+    raise ArgumentError.new("max_body_bytes is negative: #{max_body_bytes}") if max_body_bytes < 0
+    in_event!("Cloudflare::Workers.fetch")
     refusal = unsendable(req)
     raise ArgumentError.new(refusal) if refusal
-    in_event!("Cloudflare::Workers.fetch")
     return follow(req, max_redirects, max_body_bytes) if timeout.nil?
     begin
       Task.timeout(timeout) { follow(req, max_redirects, max_body_bytes) }
@@ -332,16 +343,51 @@ module Workers
   # which the Fetch standard forbids: the maintainer's decision, #1681).
   FORBIDDEN_METHODS = ["CONNECT", "TRACK"]
 
-  # Why the runtime's `fetch` would refuse `req` (a TypeError, which would
-  # read as a ConnectError), as JS's `Request` does, method names
-  # case-insensitively: nil when it sends it.
+  # Why `req` is not sent: nil when it is. Every request passes here
+  # before [Workers.round_trip], the first ([ArgumentError]) and each
+  # redirect's ([HTTP::Client::RedirectError]).
+  # - What the runtime's `fetch` would refuse (a TypeError, which would
+  #   read as a ConnectError), as JS's `Request` does, method names
+  #   case-insensitively.
+  # - An `Upgrade` field, which makes the runtime start a WebSocket
+  #   handshake this API has no use for.
+  # - A URL the runtime reads otherwise than [URI] (a `\` in the
+  #   authority, a percent-encoded or non-ASCII host): the redirect rules
+  #   and the caller's own checks read [URI]'s, the runtime connects to
+  #   the WHATWG URL's.
   private def self.unsendable(req: HTTP::Client::Request) -> String?
     upper = req.method.upcase
     return "the runtime does not send a #{req.method} request" if FORBIDDEN_METHODS.include?(upper)
     if (upper == "GET" || upper == "HEAD") && !req.body.is_a?(HTTP::Content::Empty)
       return "the runtime does not send a #{req.method} request with a body"
     end
+    return "an Upgrade field (the runtime would start a WebSocket handshake)" if req.headers.key?("upgrade")
+    return "the runtime reads the URL #{req.url} otherwise" unless same_url?(req.url)
     nil
+  end
+
+  # Whether the runtime's `URL` gives `url` [URI]'s scheme, host, port
+  # and userinfo. (Its parsing differing in other parts, the path, does
+  # not change where the request goes.) A host either side normalizes
+  # (case aside) differs: it errs towards refusing.
+  private def self.same_url?(url: URI) -> Bool
+    js = begin
+      JS.global.get("URL").construct(url.to_s)
+    rescue JS::Error
+      return false
+    end
+    scheme = (url.scheme || "").downcase
+    return false unless js.get("protocol").as_string == "#{scheme}:"
+    host = (url.host || "").downcase
+    host = "[#{host}]" if host.include?(":")
+    return false unless js.get("hostname").as_string == host
+    js_port = js.get("port").as_string
+    port = url.port || url.default_port
+    return false unless (js_port.empty? ? url.default_port : js_port.to_i) == port
+    user = js.get("username").as_string
+    password = js.get("password").as_string
+    js_userinfo = password.empty? ? user : "#{user}:#{password}"
+    js_userinfo == (url.userinfo || "")
   end
 
   # Raises [Error] outside an event ([JS.in_event?], the test
@@ -394,7 +440,13 @@ module Workers
   private def self.round_trip(req: HTTP::Client::Request) -> [JS::Value, JS::Value]
     controller = JS.global.get("AbortController").construct
     headers = JS.global.get("Headers").construct
-    req.headers.entries.each { |f| headers.call("append", f.name, f.value) }
+    begin
+      req.headers.entries.each { |f| headers.call("append", f.name, f.value) }
+    rescue JS::Error => e
+      # (workerd takes any value of [HTTP::Headers], as UTF-8; Node's
+      # `Headers` refuses one past Latin-1.)
+      raise ArgumentError.new("the runtime refuses a request header: #{e.message}")
+    end
     unless req.headers.key?("user-agent")
       headers.call("append", "user-agent", HTTP::Client::USER_AGENT)
     end
@@ -450,11 +502,12 @@ module Workers
         raise failure(e)
       end
       break if chunk.get("done").as_bool
-      piece = chunk.get("value").as_bytes
-      if out.size + piece.size > max
+      value = chunk.get("value")
+      # (The length first: a chunk past the limit is not copied in.)
+      if out.size + value.get("byteLength").as_int > max
         raise HTTP::Client::ResponseTooLarge.new("the response's body is over #{max} bytes")
       end
-      out << piece
+      out << value.as_bytes
     end
     out.to_bytes
   end

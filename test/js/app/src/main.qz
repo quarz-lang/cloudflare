@@ -11,8 +11,12 @@ def subrequest(query: Hash[String, Array[String]]) -> String
   max_body = q.fetch("max_body", nil)
   ua = q.fetch("ua", nil)
   headers: Hash[String, String] = ua ? {"User-Agent" => ua} : {}
+  header = q.fetch("header", nil)
+  headers = headers.put("X-H", header) if header
+  upgrade = q.fetch("upgrade", nil)
+  headers = headers.put("Upgrade", upgrade) if upgrade
   begin
-    res = Cloudflare::Workers.fetch("https://upstream.test/#{q.fetch("path", "")}",
+    res = Cloudflare::Workers.fetch(q.fetch("url", nil) || "https://upstream.test/#{q.fetch("path", "")}",
                                     method: q.fetch("method", nil) || "GET", headers: headers,
                                     body: q.fetch("body", nil),
                                     timeout: timeout ? timeout.to_i.ms : nil,

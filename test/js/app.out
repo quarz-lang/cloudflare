@@ -300,3 +300,50 @@ GET https://example.com/sub?path=echo&method=track
   200
   content-type: text/plain; charset=utf-8
   "ArgumentError: the runtime does not send a track request"
+GET https://example.com/sub?url=https%3A%2F%2Fevil.test%5C%40upstream.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime reads the URL https://evil.test\\@upstream.test/ok otherwise"
+GET https://example.com/sub?url=https%3A%2F%2F%2565vil.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime reads the URL https://%65vil.test/ok otherwise"
+GET https://example.com/sub?url=https%3A%2F%2F%EF%BD%85vil.test%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: the runtime reads the URL https://ｅvil.test/ok otherwise"
+  upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual
+GET https://example.com/sub?url=https%3A%2F%2FUPSTREAM.test%3A443%2Fok
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://UPSTREAM.test:443/ok via GET cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+  upstream: GET /backslash ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /backslash
+GET https://example.com/sub?path=backslash
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::RedirectError: cannot follow the redirect: the runtime reads the URL https://evil.test\\@upstream.test/ok otherwise"
+  upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual x-h=あ
+GET https://example.com/sub?path=ok&header=%E3%81%82
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via GET cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+  upstream: GET /ok ua=quarz-http/0.0.1 redirect=manual x-h=é
+GET https://example.com/sub?path=ok&header=%C3%A9
+  200
+  content-type: text/plain; charset=utf-8
+  "200 https://upstream.test/ok via GET cookies=[\"a=1\", \"b=2\"] x-up=\"1\" body=\"hello\""
+GET https://example.com/sub?path=ok&max_redirects=-1
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: max_redirects is negative: -1"
+  upstream: GET /big ua=quarz-http/0.0.1 redirect=manual
+  upstream: aborted /big
+GET https://example.com/sub?path=big&max_body=99
+  200
+  content-type: text/plain; charset=utf-8
+  "HTTP::Client::ResponseTooLarge: the response's body is over 99 bytes"
+GET https://example.com/sub?path=ok&upgrade=websocket
+  200
+  content-type: text/plain; charset=utf-8
+  "ArgumentError: an Upgrade field (the runtime would start a WebSocket handshake)"

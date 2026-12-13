@@ -84,8 +84,9 @@ globalThis.fetch = async (url, init = {}) => {
   }
   const headers = new Headers(init.headers);
   const body = init.body === undefined ? "" : ` body=${new TextDecoder().decode(init.body)}`;
+  const xh = headers.has("x-h") ? ` x-h=${utf8(headers.get("x-h"))}` : "";
   upstreamLog(`${init.method} ${u.pathname} ua=${utf8(headers.get("user-agent"))} ` +
-              `redirect=${init.redirect}${body}`);
+              `redirect=${init.redirect}${body}${xh}`);
   init.signal?.addEventListener("abort", () => upstreamLog(`aborted ${u.pathname}`));
   const path = u.pathname;
   const respond = (body, options) => new Response(method === "HEAD" ? null : body, options);
@@ -103,6 +104,7 @@ globalThis.fetch = async (url, init = {}) => {
   if (path === "/temporary") return redirect(307, "/echo");
   if (path === "/echo") return respond(`${init.method}${body}`);
   if (path === "/bad-location") return redirect(302, "ftp://elsewhere/");
+  if (path === "/backslash") return redirect(302, "https://evil.test\\@upstream.test/ok");
   if (path === "/no-location") return redirect(302, null);
   if (path === "/big") return respond("x".repeat(100));
   if (path === "/slow") {

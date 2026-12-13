@@ -62,5 +62,15 @@
   {"url": "https://example.com/sub?path=ok&method=HEAD"},
   {"url": "https://example.com/sub?path=echo&method=POST&body="},
   {"url": "https://example.com/sub?path=ok&method=get&body=x"},
-  {"url": "https://example.com/sub?path=echo&method=track"}
+  {"url": "https://example.com/sub?path=echo&method=track"},
+  {"url": "https://example.com/sub?url=https%3A%2F%2Fevil.test%5C%40upstream.test%2Fok"},
+  {"url": "https://example.com/sub?url=https%3A%2F%2F%2565vil.test%2Fok"},
+  {"url": "https://example.com/sub?url=https%3A%2F%2F%EF%BD%85vil.test%2Fok"},
+  {"url": "https://example.com/sub?url=https%3A%2F%2FUPSTREAM.test%3A443%2Fok"},
+  {"url": "https://example.com/sub?path=backslash"},
+  {"url": "https://example.com/sub?path=ok&header=%E3%81%82"},
+  {"url": "https://example.com/sub?path=ok&header=%C3%A9"},
+  {"url": "https://example.com/sub?path=ok&max_redirects=-1"},
+  {"url": "https://example.com/sub?path=big&max_body=99"},
+  {"url": "https://example.com/sub?path=ok&upgrade=websocket"}
 ]
