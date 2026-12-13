@@ -83,5 +83,9 @@
   {"url": "https://example.com/sub?path=gzip&show=1"},
   {"url": "https://example.com/sub?path=length&show=1"},
   {"url": "https://example.com/sub?path=gzip-upper&show=1"},
-  {"url": "https://example.com/sub?path=gzip&show=1&method=HEAD"}
+  {"url": "https://example.com/sub?path=gzip&show=1&method=HEAD"},
+  {"url": "https://example.com/top-level-env"},
+  {"url": "https://example.com/env"},
+  {"url": "https://example.com/wait-until"},
+  {"url": "https://example.com/echo"}
 ]

@@ -163,10 +163,12 @@ function workerdRequest(req) {
 }
 const kept = [];
 const ctx = { waitUntil: (p) => kept.push(p) };
+// The deployment's bindings, as workerd gives them.
+const env = { GREETING: "hello from env" };
 for (const r of requests) {
   const init = { method: r.method ?? "GET", headers: r.headers ?? [] };
   if (r.body !== undefined) init.body = r.body;
-  const res = await worker.fetch(workerdRequest(new Request(r.url, init)), {}, ctx);
+  const res = await worker.fetch(workerdRequest(new Request(r.url, init)), env, ctx);
   const body = new Uint8Array(await res.arrayBuffer());
   // (Text when it is UTF-8, else its bytes.)
   let printable;
@@ -183,5 +185,9 @@ for (const r of requests) {
   }
   for (const c of res.headers.getSetCookie()) console.log(`  set-cookie: ${utf8(c)}`);
   console.log(`  ${printable}`);
+  // (The request's waitUntil work before the next request, so that what
+  // it prints has one place in the output. workerd does not wait: a
+  // request then goes to another instance, which test/workerd covers.)
+  await Promise.allSettled(kept.splice(0));
 }
 await Promise.allSettled(kept);

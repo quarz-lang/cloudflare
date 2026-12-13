@@ -39,11 +39,38 @@ top = begin
 rescue Cloudflare::Workers::Error => e
   e.class.name
 end
+top_env = begin
+  Cloudflare::Workers.env
+  "no error"
+rescue Cloudflare::Workers::Error => e
+  e.class.name
+end
+top_wait = begin
+  Cloudflare::Workers.wait_until { puts "never" }
+  "no error"
+rescue Cloudflare::Workers::Error => e
+  e.class.name
+end
+
+LOCAL = Task::Local[String?].new(nil)
 
 app = HTTP.handler do |req|
   case req.path
   when "/top-level-fetch"
     HTTP::Server::Response.text(top)
+  when "/top-level-env"
+    HTTP::Server::Response.text("env #{top_env} wait_until #{top_wait}")
+  when "/env"
+    spawned = Task.spawn { Cloudflare::Workers.env.get("GREETING").as_string }.await
+    HTTP::Server::Response.text("#{Cloudflare::Workers.env.get("GREETING").as_string} / spawned #{spawned}")
+  when "/wait-until"
+    LOCAL.with("bound") do
+      Cloudflare::Workers.wait_until do
+        Task.sleep(10.ms)
+        STDOUT.puts "after the response: #{LOCAL.value.inspect} #{Cloudflare::Workers.env.get("GREETING").as_string}"
+      end
+    end
+    HTTP::Server::Response.text("queued")
   when "/sub"
     HTTP::Server::Response.text(subrequest(req.query_params))
   when "/echo"

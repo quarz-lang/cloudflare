@@ -401,3 +401,20 @@ GET https://example.com/sub?path=gzip&show=1&method=HEAD
   200
   content-type: text/plain; charset=utf-8
   "200 https://upstream.test/gzip via HEAD cookies=[] x-up=\"1\" body=\"\" ce=\"gzip\" cl=\"25\""
+GET https://example.com/top-level-env
+  200
+  content-type: text/plain; charset=utf-8
+  "env Cloudflare::Workers::Error wait_until Cloudflare::Workers::Error"
+GET https://example.com/env
+  200
+  content-type: text/plain; charset=utf-8
+  "hello from env / spawned hello from env"
+GET https://example.com/wait-until
+  200
+  content-type: text/plain; charset=utf-8
+  "queued"
+after the response: "bound" hello from env
+GET https://example.com/echo
+  200
+  content-type: text/plain; charset=utf-8
+  "GET /echo path=/echo query= scheme=https ip=nil x-a=nil body=\"\""
