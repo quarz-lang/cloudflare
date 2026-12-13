@@ -272,7 +272,8 @@ module Workers
   # Where the runtime differs from [HTTP::Client]:
   # - It sends no `CONNECT`, `TRACE` or `TRACK` request, and no `GET` or
   #   `HEAD` with a body (even an empty one): those raise [ArgumentError]
-  #   here, before anything is sent.
+  #   here, before anything is sent, and a redirect that would make one
+  #   [HTTP::Client::RedirectError] (the maintainer's decision, #1681).
   # - The response's headers are as the runtime gives them: values read
   #   as UTF-8 with U+FFFD for a byte that is not (where [HTTP::Client]
   #   raises [HTTP::Client::ProtocolError]), sorted by name, a repeated
@@ -304,15 +305,8 @@ module Workers
               in Nil then HTTP::Content::Empty
               end
     req = HTTP::Client::Request.new(method, url, headers: headers, body: content)
-    # (What the runtime's `fetch` refuses, as JS's `Request` does, method
-    # names case-insensitively: refused here, not made a ConnectError.)
-    upper = method.upcase
-    if FORBIDDEN_METHODS.include?(upper)
-      raise ArgumentError.new("the runtime does not send a #{method} request")
-    end
-    if (upper == "GET" || upper == "HEAD") && !body.nil?
-      raise ArgumentError.new("the runtime does not send a #{method} request with a body")
-    end
+    refusal = unsendable(req)
+    raise ArgumentError.new(refusal) if refusal
     in_event!("Cloudflare::Workers.fetch")
     return follow(req, max_redirects, max_body_bytes) if timeout.nil?
     begin
@@ -325,6 +319,18 @@ module Workers
   # :nodoc:
   # The methods JS's `fetch` refuses.
   FORBIDDEN_METHODS = ["CONNECT", "TRACE", "TRACK"]
+
+  # Why the runtime's `fetch` would refuse `req` (a TypeError, which would
+  # read as a ConnectError), as JS's `Request` does, method names
+  # case-insensitively: nil when it sends it.
+  private def self.unsendable(req: HTTP::Client::Request) -> String?
+    upper = req.method.upcase
+    return "the runtime does not send a #{req.method} request" if FORBIDDEN_METHODS.include?(upper)
+    if (upper == "GET" || upper == "HEAD") && !req.body.is_a?(HTTP::Content::Empty)
+      return "the runtime does not send a #{req.method} request with a body"
+    end
+    nil
+  end
 
   # Raises [Error] outside an event. (The bridge's after-scope is bound
   # for a handler's task and those it spawns, and only there: the test
@@ -354,6 +360,10 @@ module Workers
               raise HTTP::Client::TooManyRedirects.new(status, headers, req.url, max_redirects)
             end
             req = req.redirected(status, location.as_string)
+            # (A 307 or 308 keeps the method and the body: what was sent
+            # once can be again, but the check stays where the rule is.)
+            refusal = unsendable(req)
+            raise HTTP::Client::RedirectError.new("cannot follow the redirect: #{refusal}") if refusal
             count += 1
             next
           end
