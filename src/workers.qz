@@ -113,7 +113,7 @@ module Workers
   # [Workers.env].
   #
   # ```quarz no_run
-  # Cloudflare::Workers.wait_until { log_visit(path) }
+  # Cloudflare::Workers.wait_until { STDOUT.puts "after the response" }
   # ```
   #
   # Outside an event ([JS.in_event?]) it raises [Error].
