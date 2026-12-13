@@ -23,7 +23,8 @@ Built with `quarz build --target wasm32-wasip1 --js -o build/app.wasm`, which wr
 name = "app"
 main = "build/app.mjs"
 # The date the runtime was tested at (quarz#1681's probes): moving it
-# means running them again. Do not set the
+# means running them again. Cloudflare::Workers.fetch needs 2024-06-03
+# or later (fetch_standard_url). Do not set the
 # no_handle_cross_request_promise_resolution flag.
 compatibility_date = "2026-12-01"
 
