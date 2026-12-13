@@ -36,5 +36,21 @@
   {"method": "HEAD", "url": "https://example.com/reset-text"},
   {"method": "HEAD", "url": "https://example.com/stream-with-length"},
   {"method": "HEAD", "url": "https://example.com/bad%FF"},
-  {"url": "https://example.com/headers", "headers": [["X-U", "ï»¿bom"]]}
+  {"url": "https://example.com/headers", "headers": [["X-U", "ï»¿bom"]]},
+  {"url": "https://example.com/top-level-fetch"},
+  {"url": "https://example.com/sub?path=ok"},
+  {"url": "https://example.com/sub?path=ok&ua=custom"},
+  {"url": "https://example.com/sub?path=redirect/2"},
+  {"url": "https://example.com/sub?path=redirect/5&max_redirects=3"},
+  {"url": "https://example.com/sub?path=redirect/1&max_redirects=0"},
+  {"url": "https://example.com/sub?path=see-other&method=POST&body=data"},
+  {"url": "https://example.com/sub?path=temporary&method=POST&body=data"},
+  {"url": "https://example.com/sub?path=bad-location"},
+  {"url": "https://example.com/sub?path=no-location"},
+  {"url": "https://example.com/sub?path=big&max_body=16"},
+  {"url": "https://example.com/sub?path=big&max_body=100"},
+  {"url": "https://example.com/sub?path=slow&timeout_ms=50"},
+  {"url": "https://example.com/sub?path=fail"},
+  {"url": "https://example.com/sub?path=throw"},
+  {"url": "https://example.com/sub?path=missing"}
 ]

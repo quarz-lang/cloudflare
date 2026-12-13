@@ -67,6 +67,43 @@ globalThis.Headers = class extends Headers {
   append(name, value) { super.append(name, wire(value)); }
   set(name, value) { super.set(name, wire(value)); }
 };
+// The upstream of Cloudflare::Workers.fetch: the runtime's `fetch`
+// stubbed, for `https://upstream.test/...` only, each call printed (with
+// an abort of its signal).
+const upstreamLog = (line) => console.log(`  upstream: ${line}`);
+globalThis.fetch = async (url, init = {}) => {
+  const u = new URL(url);
+  if (u.host !== "upstream.test") throw new TypeError(`no stub for ${url}`);
+  const headers = new Headers(init.headers);
+  const body = init.body === undefined ? "" : ` body=${new TextDecoder().decode(init.body)}`;
+  upstreamLog(`${init.method} ${u.pathname} ua=${utf8(headers.get("user-agent"))} ` +
+              `redirect=${init.redirect}${body}`);
+  init.signal?.addEventListener("abort", () => upstreamLog(`aborted ${u.pathname}`));
+  const path = u.pathname;
+  const redirect = (status, location) =>
+    new Response(null, { status, headers: location ? { location } : {} });
+  if (path === "/ok") {
+    return new Response("hello", { headers: [["x-up", "1"], ["set-cookie", "a=1"], ["set-cookie", "b=2"]] });
+  }
+  const hops = path.match(/^\/redirect\/(\d+)$/);
+  if (hops) {
+    const n = Number(hops[1]);
+    return n > 0 ? redirect(302, `/redirect/${n - 1}`) : new Response("landed");
+  }
+  if (path === "/see-other") return redirect(303, "/echo");
+  if (path === "/temporary") return redirect(307, "/echo");
+  if (path === "/echo") return new Response(`${init.method}${body}`);
+  if (path === "/bad-location") return redirect(302, "ftp://elsewhere/");
+  if (path === "/no-location") return redirect(302, null);
+  if (path === "/big") return new Response("x".repeat(100));
+  if (path === "/slow") {
+    return new Promise((_, reject) =>
+      init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+  }
+  if (path === "/fail") throw new TypeError("fetch failed");
+  if (path === "/throw") throw new RangeError("odd");
+  return new Response("not found", { status: 404 });
+};
 // The request as workerd gives it: its headers read as UTF-8.
 function workerdRequest(req) {
   const headers = [...req.headers].map(([name, value]) => [name, lenient(value)]);

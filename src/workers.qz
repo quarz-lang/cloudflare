@@ -4,7 +4,8 @@ require "js"
 # The Cloudflare Workers runtime, for a program built with
 # `quarz build --target wasm32-wasip1 --js` and deployed as a Worker
 # (quarz#1681): its requests served by an [HTTP::Handler], as
-# [HTTP::Server] serves them.
+# [HTTP::Server] serves them ([Workers.serve]), and its subrequests sent
+# as [HTTP::Client] sends them ([Workers.fetch]).
 #
 # ```quarz no_run
 # app = HTTP::Router.build do |r|
@@ -239,5 +240,196 @@ module Workers
     return nil if s == 101 || s == 204 || s == 205 || s == 304
     return nil if res.body.is_a?(HTTP::Content::Empty)
     res.body.to_bytes(max_bytes: options.max_response_bytes, timeout: options.write_timeout)
+  end
+
+  # A Workers call made where it cannot work: outside an event (a
+  # request being served), where the runtime has no request for its I/O.
+  class Error < StandardError
+  end
+
+  # Sends a subrequest with the runtime's `fetch` and gives its response
+  # as [HTTP::Client] gives one: an [HTTP::Client::Response] whose body
+  # has been read whole (up to `max_body_bytes`).
+  #
+  # ```quarz no_run
+  # res = Cloudflare::Workers.fetch("https://api.example.com/items", headers: {"Accept" => "application/json"})
+  # res.status   # => 200
+  # res.json     # the body, parsed
+  # ```
+  #
+  # As [HTTP::Client]:
+  # - The URL and the method are checked first ([HTTP::Client::Request.new]
+  #   raises [ArgumentError]); a request without `User-Agent` sends
+  #   [HTTP::Client::USER_AGENT].
+  # - Redirects are followed by [HTTP::Client::Request#redirected]'s rules,
+  #   at most `max_redirects` ([HTTP::Client::TooManyRedirects] past it; 0
+  #   gives the redirect itself); a Location it cannot follow raises
+  #   [HTTP::Client::RedirectError]. The runtime is asked not to follow
+  #   them itself.
+  # - A response that is not 2xx is a value
+  #   ([HTTP::Client::Response#ensure_success] raises for it).
+  # - The errors are [HTTP::Client]'s, with the JS error as their cause:
+  #   [HTTP::Client::ConnectError] when the runtime's `fetch` fails (no
+  #   connection, a refused request), [HTTP::Client::TimeoutError] when
+  #   `timeout` passes (for the whole call, redirects and body included),
+  #   [HTTP::Client::ResponseTooLarge] for a body past `max_body_bytes`,
+  #   [HTTP::Client::Error] for anything else the runtime throws.
+  #
+  # Cancelled, or out of time, it aborts the runtime's `fetch` (an
+  # `AbortController`), which drops a body not read yet.
+  #
+  # Outside an event (at the top level, in a task not started from a
+  # handler) it raises [Error]: the runtime's I/O belongs to a request.
+  def self.fetch(url: String | URI, *, method: String = "GET",
+                 headers: HTTP::Headers | Hash[String, String] = HTTP::Headers.empty,
+                 body: String | Bytes | Nil = nil, timeout: Duration? = nil,
+                 max_redirects: Int = 10, max_body_bytes: Int = 16_777_216) -> HTTP::Client::Response
+    content = case body
+              in String => s then HTTP::Content::Text.new(s)
+              in Bytes => b then HTTP::Content::Binary.new(b)
+              in Nil then HTTP::Content::Empty
+              end
+    req = HTTP::Client::Request.new(method, url, headers: headers, body: content)
+    in_event!("Cloudflare::Workers.fetch")
+    return follow(req, max_redirects, max_body_bytes) if timeout.nil?
+    begin
+      Task.timeout(timeout) { follow(req, max_redirects, max_body_bytes) }
+    rescue Task::Timeout
+      raise HTTP::Client::TimeoutError.new("the subrequest took longer than #{timeout}")
+    end
+  end
+
+  # :nodoc:
+  # Raises [Error] outside an event. (The bridge's after-scope is bound
+  # for a handler's task and those it spawns, and only there.)
+  def self.in_event!(what: String)
+    return nil if JS::AFTER_SCOPE.value
+    raise Error.new("#{what} outside an event: the runtime's I/O belongs to a request")
+  end
+
+  # The redirects followed, as [HTTP::Client] follows them.
+  private def self.follow(first: HTTP::Client::Request, max_redirects: Int, max_body_bytes: Int) -> HTTP::Client::Response
+    req = first
+    count = 0
+    loop do
+      js, controller = round_trip(req)
+      status = js.get("status").as_int
+      if HTTP::Client::Request.redirect_status?(status) && max_redirects > 0
+        location = js.get("headers").call("get", "location")
+        unless location.null?
+          headers = response_headers_of(js.get("headers"))
+          # (Its body is not read: its request aborted.)
+          controller.call("abort")
+          if count >= max_redirects
+            raise HTTP::Client::TooManyRedirects.new(status, headers, req.url, max_redirects)
+          end
+          req = req.redirected(status, location.as_string)
+          count += 1
+          next
+        end
+      end
+      return HTTP::Client::Response.new(status, "HTTP/1.1", response_headers_of(js.get("headers")),
+                                         HTTP::Body.of(read_body(js, controller, max_body_bytes)), req.url, req)
+    end
+  end
+
+  # One request through the runtime's `fetch`, to its response's headers,
+  # with the `AbortController` that ends it (the body unread); aborted if
+  # this is cancelled before they come.
+  private def self.round_trip(req: HTTP::Client::Request) -> [JS::Value, JS::Value]
+    controller = JS.global.get("AbortController").construct
+    headers = JS.global.get("Headers").construct
+    req.headers.entries.each { |f| headers.call("append", f.name, f.value) }
+    unless req.headers.key?("user-agent")
+      headers.call("append", "user-agent", HTTP::Client::USER_AGENT)
+    end
+    init = JS.object({"method" => req.method, "headers" => headers, "redirect" => "manual",
+                      "signal" => controller.get("signal")})
+    case req.body
+    in HTTP::Content::Empty
+      nil
+    in HTTP::Content::Text(text:)
+      init.set("body", text.to_bytes)
+    in HTTP::Content::Binary(bytes:)
+      init.set("body", bytes)
+    in HTTP::Content::Stream
+      # (HTTP::Client::Request.new takes no Stream from this method's
+      # arguments: it cannot come here.)
+      raise ArgumentError.new("a streamed request body")
+    end
+    done = false
+    begin
+      res = begin
+        JS.global.call("fetch", req.url.to_s, init).await
+      rescue JS::Error => e
+        raise failure(e)
+      end
+      done = true
+      [res, controller]
+    ensure
+      controller.call("abort") unless done
+    end
+  end
+
+  # [HTTP::Client]'s error for what the runtime's `fetch` threw.
+  private def self.failure(e: JS::Error) -> HTTP::Client::Error
+    case e.js_name
+    when "TypeError"
+      HTTP::Client::ConnectError.new("the subrequest failed: #{e.message}")
+    when "AbortError"
+      HTTP::Client::TimeoutError.new("the subrequest was aborted: #{e.message}")
+    else
+      HTTP::Client::Error.new("the subrequest failed: #{e.message}")
+    end
+  end
+
+  # The response's body, read whole: [HTTP::Client::ResponseTooLarge] past
+  # `max`, the request aborted then (and when this is cancelled while
+  # reading).
+  private def self.read_body(js: JS::Value, controller: JS::Value, max: Int) -> Bytes
+    stream = js.get("body")
+    return Bytes.new if stream.null? || stream.undefined?
+    reader = stream.call("getReader")
+    out = Bytes::Builder.new
+    done = false
+    begin
+      loop do
+        chunk = begin
+          reader.call("read").await
+        rescue JS::Error => e
+          raise failure(e)
+        end
+        break if chunk.get("done").as_bool
+        piece = chunk.get("value").as_bytes
+        if out.size + piece.size > max
+          raise HTTP::Client::ResponseTooLarge.new("the response's body is over #{max} bytes")
+        end
+        out << piece
+      end
+      done = true
+    ensure
+      controller.call("abort") unless done
+    end
+    out.to_bytes
+  end
+
+  # A JS `Headers` of a response as [HTTP::Headers] (`Set-Cookie` kept
+  # one field each, as JS iterates it); a field [HTTP::Headers] refuses
+  # (a control character) is [HTTP::Client::ProtocolError].
+  private def self.response_headers_of(js: JS::Value) -> HTTP::Headers
+    pairs = JS.global.get("Array").call("from", js)
+    headers = HTTP::Headers.empty
+    n = pairs.get("length").as_int
+    i = 0
+    while i < n
+      pair = pairs[i]
+      headers = begin
+        headers.add(pair[0].as_string, pair[1].as_string)
+      rescue ArgumentError => e
+        raise HTTP::Client::ProtocolError.new("a response header the client refuses: #{e.message}")
+      end
+      i += 1
+    end
+    headers
   end
 end

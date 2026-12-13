@@ -10,7 +10,7 @@ Code, comments, commit messages and the docs are in English.
 - The Cloudflare Workers runtime for programs built with
   `quarz build --target wasm32-wasip1 --js`: written over the standard
   library's `js` (the bridge to JavaScript) and `http` modules, it
-  provides `Cloudflare::Workers` (`serve`, and later `fetch`, `env`,
+  provides `Cloudflare::Workers` (`serve`, `fetch`, and later `env`,
   `wait_until`, the bindings). Its design and decisions are in
   quarz-lang/quarz#1681 (section 4).
 
