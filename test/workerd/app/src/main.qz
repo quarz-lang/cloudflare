@@ -85,7 +85,7 @@ app = HTTP.handler do |req|
     text(fetched("http://up.test/gzip"))
   when "/fetch-refused"
     # Refused by the cog before anything is sent, and by the runtime.
-    text("#{fetched("http://up.test\\@other.test/")} | #{fetched("http://up.test/", method: "FOO")}")
+    text("#{fetched("http://user:pw@up.test/")} | #{fetched("http://up.test/", method: "FOO")}")
   when "/fetch-down"
     # A connection the runtime cannot make: the `down` service is a
     # closed port.

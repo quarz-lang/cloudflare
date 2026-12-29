@@ -92,7 +92,9 @@ const upstream = async (url, init) => {
   const headers = new Headers(init.headers);
   const body = init.body === undefined ? "" : ` body=${new TextDecoder().decode(init.body)}`;
   const xh = headers.has("x-h") ? ` x-h=${utf8(headers.get("x-h"))}` : "";
-  upstreamLog(`${init.method} ${u.pathname} ua=${utf8(headers.get("user-agent"))} ` +
+  // (Quarz's version in its client's User-Agent moves with each release.)
+  const ua = utf8(headers.get("user-agent")).replace(/^quarz-http\/[0-9.]+$/, "quarz-http/VERSION");
+  upstreamLog(`${init.method} ${u.pathname} ua=${ua} ` +
               `redirect=${init.redirect}${body}${xh}`);
   init.signal?.addEventListener("abort", () => upstreamLog(`aborted ${u.pathname}`));
   const path = u.pathname;
