@@ -34,8 +34,8 @@ a Quarz built from main with its JSPI runtime (`cargo build --release
 as CI installs them.
 `test/workerd/run.sh path/to/quarz path/to/workerd` runs the program of
 `test/workerd/` on a local workerd (the runtime itself, with the glue's
-pool), not in CI yet: run it after a change to how the cog serves or
-fetches, and for a new workerd or compatibility date.
+pool). CI runs it too, on the workerd ci.yml pins; the pin and the
+compatibility date in `test/workerd/config.capnp` move together.
 
 ## What to load, and when
 

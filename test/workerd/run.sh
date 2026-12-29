@@ -3,9 +3,8 @@
 # P2's short case and P4, and the request timeout (moved here from
 # Quarz's tools/workerd-acceptance), and the cog's serve, fetch, env and
 # wait_until on the runtime, against test/workerd/app built with `--js`
-# and served by the glue's pool. Not in CI yet (a workerd job is a
-# follow-up); run it after a change to the cog, the glue or the runtime's
-# serving, and for a new workerd or compatibility date.
+# and served by the glue's pool. CI runs it on the workerd
+# ci.yml pins; run it by hand for a new workerd or compatibility date.
 #
 #   test/workerd/run.sh path/to/quarz path/to/workerd
 #
@@ -111,7 +110,7 @@ check "P4 settled while busy" "settled while busy: true 200" "$(get $port /busy)
 ua=$(curl -s "http://127.0.0.1:$port/ua")
 check "fetch redirect" "200 http://up.test/landed ce=nil cl=nil landed ua=$ua | 302 http://up.test/redirect ce=nil cl=nil  200" "$(get $port /fetch)"
 check "fetch gzip" "200 http://up.test/gzip ce=nil cl=nil gzipped 200" "$(get $port /fetch-gzip)"
-check "fetch refused" "ArgumentError: a URL with userinfo (the runtime drops it): http://***@other.test/ | ArgumentError: the runtime refuses the request: Invalid HTTP method string: FOO 200" "$(get $port /fetch-refused)"
+check "fetch refused" "ArgumentError: a URL with userinfo (the runtime drops it): http://***@up.test/ | ArgumentError: the runtime refuses the request: Invalid HTTP method string: FOO 200" "$(get $port /fetch-refused)"
 check "fetch connection" "HTTP::Client::ConnectError: the subrequest failed: Network connection lost. 200" "$(get $port1 /fetch-down)"
 # (a): no continuation was cancelled for crossing requests.
 check "(a) no cancelled continuation" 0 "$(grep -c 'unlikely to run safely\|different request' "$out/workerd.log")"
