@@ -1,0 +1,93 @@
+# The program test/bindings/run.mjs serves: each route runs its cases and
+# answers one line for each, its value or its error.
+require "http"
+require "js"
+require "json"
+
+KV = Cloudflare::Workers.kv("KV")
+
+def line(name: String, &: () -> String) -> String
+  got = begin
+    yield
+  rescue => e
+    cause = e.cause
+    "#{e.class.name}: #{e.message}#{cause ? " (cause #{cause.class.name})" : ""}"
+  end
+  "#{name}: #{got}\n"
+end
+
+def entry(e: Cloudflare::KV::Entry?) -> String
+  return "nil" if e.nil?
+  m = e.metadata
+  "#{e.bytes.inspect} #{m ? JSON.generate(m) : "nil"}"
+end
+
+def page(p: Cloudflare::KV::Page) -> String
+  keys = p.keys.map do |k|
+    m = k.metadata
+    "#{k.name}#{k.expires_at ? " expires" : ""}#{m ? " #{JSON.generate(m)}" : ""}"
+  end
+  "#{keys.inspect} #{p.cursor ? "more" : "last"}"
+end
+
+def variables -> String
+  line("text") { Cloudflare::Workers.var("GREETING").inspect } +
+    line("empty") { Cloudflare::Workers.var("EMPTY").inspect } +
+    line("missing") { Cloudflare::Workers.var("NOPE").inspect } +
+    line("json") { Cloudflare::Workers.var("OBJ").inspect } +
+    line("a binding") { Cloudflare::Workers.var("KV").inspect }
+end
+
+def values -> String
+  far = Time.at(2_147_000_000)
+  line("missing") { [KV.get("none"), KV.get_bytes("none")].inspect } +
+    line("missing json, entry") { "#{KV.get_json("none").inspect} #{entry(KV.get_with_metadata("none"))}" } +
+    line("text") { KV.put("t", "héllo"); KV.get("t").inspect } +
+    line("empty") { KV.put("e", ""); KV.get("e").inspect } +
+    line("bytes") { KV.put("b", b"\xff\x00a"); KV.get_bytes("b").inspect } +
+    line("bytes as text") { KV.get("b").inspect } +
+    line("bytes as entry text") { KV.get_with_metadata("b")&.text.inspect } +
+    line("json") { KV.put("j", "{\"n\": 9007199254740993}"); JSON.generate(KV.get_json("j")) } +
+    line("json null") { KV.put("n", "null"); (KV.get_json("n")&.null?).inspect } +
+    line("not json") { KV.get_json("t").inspect } +
+    line("metadata") { KV.put("m", "v", metadata: JSON.parse("{\"a\": [1, 2.5, \"x\", null]}")); entry(KV.get_with_metadata("m")) } +
+    line("metadata replaced") { KV.put("m", "w"); entry(KV.get_with_metadata("m")) } +
+    line("rounded metadata") { JSON.generate(KV.get_with_metadata("raw")&.metadata) } +
+    line("ttl") { KV.put("x/ttl", "v", ttl: 60.seconds); KV.get("x/ttl").inspect } +
+    line("expires_at") { KV.put("x/at", "v", expires_at: far); (KV.list(prefix: "x/at").keys[0].expires_at == far).inspect } +
+    line("expires_at past 32 bits") { KV.put("x/far", "v", expires_at: Time.at(4_102_444_800)); "put" } +
+    line("deleted") { KV.delete("t"); KV.delete("t"); KV.get("t").inspect }
+end
+
+def lists -> String
+  3.times { |i| KV.put("l/#{i}", "v", metadata: i == 1 ? JSON.parse("{\"i\": 1}") : nil) }
+  first = KV.list(prefix: "l/", limit: 2)
+  line("all") { page(KV.list(prefix: "l/")) } +
+    line("expiring") { page(KV.list(prefix: "x/")) } +
+    line("first") { page(first) } +
+    line("next") { page(KV.list(prefix: "l/", limit: 2, cursor: first.cursor)) } +
+    line("none") { page(KV.list(prefix: "nothing/")) }
+end
+
+def refusals -> String
+  line("short ttl") { KV.put("r", "v", ttl: 10.seconds); "put" } +
+    line("empty key") { KV.put("", "v"); "put" } +
+    line("empty key read") { KV.get("").inspect } +
+    line("long key") { KV.put("x" * 513, "v"); "put" } +
+    line("limit") { page(KV.list(limit: 5000)) } +
+    line("no binding") { Cloudflare::Workers.kv("NOPE").get("a").inspect } +
+    line("a variable") { Cloudflare::Workers.kv("GREETING").get("a").inspect } +
+    line("another kind") { Cloudflare::Workers.kv("UP").get("a").inspect }
+end
+
+app = HTTP.handler do |req|
+  text = case req.path
+         when "/vars" then variables
+         when "/values" then values
+         when "/lists" then lists
+         when "/refusals" then refusals
+         else "no route\n"
+         end
+  HTTP::Server::Response.text(text)
+end
+Cloudflare::Workers.serve(app)

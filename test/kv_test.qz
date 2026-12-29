@@ -1,0 +1,33 @@
+require "http"
+require "json"
+require "test"
+
+# What of the bindings runs on the host: what is refused before the
+# runtime is asked. The rest is test/bindings/run.sh's.
+class KvTest < Test::Case
+  NAMESPACE = Cloudflare::Workers.kv("KV")
+
+  def test_outside_an_event
+    assert_equal "KV", NAMESPACE.name
+    [-> { NAMESPACE.get("a"); nil }, -> { NAMESPACE.put("a", "b"); nil }, -> { NAMESPACE.delete("a"); nil },
+     -> { NAMESPACE.list; nil }, -> { Cloudflare::Workers.var("A"); nil }].each do |f|
+      e = assert_raise(Cloudflare::Workers::Error) { f.call }
+      assert_match(/outside an event/, e.message)
+    end
+  end
+
+  def test_put_refuses
+    assert_raise(ArgumentError) { NAMESPACE.put("a", "b", ttl: 60.seconds, expires_at: Time.at(0)) }
+    assert_raise(ArgumentError) { NAMESPACE.put("a", "b", ttl: 60_500.ms) }
+    assert_raise(ArgumentError) { NAMESPACE.put("a", "b", metadata: JSON.parse("{\"a\": [9007199254740992]}")) }
+  end
+
+  def test_numbers_js_keeps_apart
+    ["1", "-9007199254740991", "9007199254740991", "1.5", "[\"9007199254740993\", null, true]"].each do |text|
+      assert Cloudflare::KV.safe?(JSON.parse(text)), text
+    end
+    ["9007199254740992", "-9007199254740993", "99999999999999999999", "1e300", "{\"a\": {\"b\": [0, 1e16]}}"].each do |text|
+      refute Cloudflare::KV.safe?(JSON.parse(text)), text
+    end
+  end
+end

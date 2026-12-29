@@ -1,5 +1,5 @@
 # Tests the cog against Quarz's main branch, built from source.
-# The tests that need JS (test/js, test/workerd) build with `--js`: they need
+# The tests that need JS (test/js, test/workerd, test/bindings) build with `--js`: they need
 # the JSPI runtime built for wasm32-wasip1, wasi-sdk, Binaryen and Node
 # 25 or later, set up as Quarz's own WebAssembly job does, and
 # test/workerd a pinned workerd.
@@ -31,7 +31,8 @@ jobs:
       # The workerd test/workerd runs on: the npm package
       # @cloudflare/workerd-linux-64 at one version, and its archive's
       # sha256. Move it on purpose, with the compatibility date in
-      # test/workerd/config.capnp (its probes are for that pair).
+      # test/workerd/config.capnp (its probes are for that pair) and with
+      # test/bindings' miniflare.
       WORKERD: "1.20261208.1"
       WORKERD_SHA256: "6c1fd0a73bdceee5c97a1da456f79cd207ba1df8efbfc4157daaf296af6a1ea1"
     steps:
@@ -107,3 +108,11 @@ jobs:
       - name: Test (workerd, built with --js)
         if: ${{ !cancelled() && steps.jspi.outcome == 'success' }}
         run: test/workerd/run.sh "$(command -v quarz)" ~/.wasm-tools/workerd/bin/workerd
+      - name: Test (bindings on miniflare, built with --js)
+        if: ${{ !cancelled() && steps.jspi.outcome == 'success' }}
+        # (The lock file pins every package by its digest; none of their
+        # install scripts is run. Its workerd is the one pinned above.)
+        run: |
+          (cd test/bindings && npm ci --ignore-scripts --no-audit --no-fund)
+          jq -e --arg v "$WORKERD" '.packages["node_modules/workerd"].version == $v' test/bindings/package-lock.json
+          test/bindings/run.sh

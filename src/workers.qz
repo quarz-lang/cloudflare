@@ -6,7 +6,7 @@ require "js"
 # (quarz#1681): its requests served by an [HTTP::Handler], as
 # [HTTP::Server] serves them ([Workers.serve]), its subrequests sent as
 # [HTTP::Client] sends them ([Workers.fetch]), its bindings
-# ([Workers.env]) and its work after a response ([Workers.wait_until]).
+# ([Workers.var], [Workers.kv], [Workers.env]) and its work after a response ([Workers.wait_until]).
 #
 # ```quarz no_run
 # app = HTTP::Router.build do |r|
@@ -93,9 +93,10 @@ module Workers
   # value = Cloudflare::Workers.env.get("KV").call("get", "key").await
   # ```
   #
-  # Typed wrappers for the bindings are to come; until then they are
-  # reached through [JS::Value]. The promises and streams a binding's
-  # calls give are the request's I/O, usable only within it.
+  # [Workers.var] reads a variable and [Workers.kv] gives a KV namespace;
+  # the other bindings are reached through [JS::Value]. The promises and
+  # streams a binding's calls give are the request's I/O, usable only
+  # within it.
   #
   # Outside an event ([JS.in_event?]), or in one that [Workers.serve] is
   # not serving (a program calling [JS.serve] itself), it raises [Error].
@@ -108,6 +109,34 @@ module Workers
       raise Error.new("Cloudflare::Workers.env in an event Cloudflare::Workers.serve is not serving, or without an env")
     end
     env
+  end
+
+  # The variable or secret `name` of the deployment, nil when it has none.
+  #
+  # ```quarz no_run
+  # Cloudflare::Workers.var("GREETING") || "hello"
+  # ```
+  #
+  # Raises [Error] for a variable that is not text (a JSON one: read it
+  # through [Workers.env]) or a binding, and outside an event, as
+  # [Workers.env].
+  def self.var(name: String) -> String?
+    value = env.get(name)
+    return nil if value.undefined?
+    raise Error.new("#{name} is not a variable with text") unless value.typeof == "string"
+    value.as_string
+  end
+
+  # The KV namespace bound as `name` in the deployment's configuration.
+  # Nothing is looked up until it is used, so a constant can hold it.
+  def self.kv(name: String) -> KV = KV.new(name)
+
+  # :nodoc:
+  # The binding `name` of the event being served, [Error] without one.
+  def self.binding(name: String) -> JS::Value
+    value = env.get(name)
+    raise Error.new("no binding named #{name} in the deployment's configuration") if value.undefined?
+    value
   end
 
   # Starts `block` after the response, in the event's after-scope (the
@@ -294,7 +323,9 @@ module Workers
   end
 
   # A Workers call made where it cannot work: outside an event (a
-  # request being served), where the runtime has no request for its I/O.
+  # request being served), where the runtime has no request for its I/O,
+  # or on a binding the deployment does not have. A binding's own errors
+  # ([KV::Error]) are below it.
   class Error < StandardError
   end
 

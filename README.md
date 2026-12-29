@@ -6,13 +6,13 @@ This cog is the Quarz project's, not Cloudflare's: it is not made, endorsed or s
 
 ## Use
 
-`Cloudflare::Workers` serves an `HTTP::Handler` (`serve`), sends subrequests (`fetch`), reads the deployment's bindings (`env`) and runs work after a response (`wait_until`). Its API documentation says what each does on Workers, and what it means for a program there.
+`Cloudflare::Workers` serves an `HTTP::Handler` (`serve`), sends subrequests (`fetch`), reads the deployment's variables (`var`), its KV namespaces (`kv`) and its other bindings (`env`), and runs work after a response (`wait_until`). Its API documentation says what each does on Workers, and what it means for a program there.
 
 ```quarz
 require "http"
 
 app = HTTP.handler do |req|
-  HTTP::Server::Response.text("#{Cloudflare::Workers.env.get("GREETING").as_string}, #{req.path}")
+  HTTP::Server::Response.text("#{Cloudflare::Workers.var("GREETING")}, #{req.path}")
 end
 Cloudflare::Workers.serve(app)
 ```

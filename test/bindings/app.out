@@ -1,0 +1,39 @@
+/vars 200
+text: "hello"
+empty: ""
+missing: nil
+json: Cloudflare::Workers::Error: OBJ is not a variable with text
+a binding: Cloudflare::Workers::Error: KV is not a variable with text
+/values 200
+missing: [nil, nil]
+missing json, entry: nil nil
+text: "héllo"
+empty: ""
+bytes: b"\xff\x00a"
+bytes as text: Cloudflare::KV::Error: the value is not UTF-8: read it with get_bytes
+bytes as entry text: Cloudflare::KV::Error: the value is not UTF-8: read it with get_bytes
+json: {"n":9007199254740993}
+json null: true
+not json: JSON::ParseError: unexpected token at line 1 column 1
+metadata: b"v" {"a":[1,2.5,"x",null]}
+metadata replaced: b"w" nil
+rounded metadata: Cloudflare::KV::Error: KV KV: metadata with a number past 2^53 - 1 (JS may round it: keep it as a string)
+ttl: "v"
+expires_at: true
+expires_at past 32 bits: Cloudflare::KV::Error: KV KV: Value out of range. Must be between -2147483648 and 2147483647 (inclusive). (cause JS::Error)
+deleted: nil
+/lists 200
+all: ["l/0", "l/1 {\"i\":1}", "l/2"] last
+expiring: ["x/at expires", "x/ttl expires"] last
+first: ["l/0", "l/1 {\"i\":1}"] more
+next: ["l/2"] last
+none: [] last
+/refusals 200
+short ttl: Cloudflare::KV::Error: KV KV: KV PUT failed: 400 Invalid expiration_ttl of 10. Expiration TTL must be at least 60. (cause JS::Error)
+empty key: Cloudflare::KV::Error: KV KV: Key name cannot be empty. (cause JS::Error)
+empty key read: Cloudflare::KV::Error: KV KV: Key name cannot be empty. (cause JS::Error)
+long key: Cloudflare::KV::Error: KV KV: KV PUT failed: 414 UTF-8 encoded length of 513 exceeds key length limit of 512. (cause JS::Error)
+limit: Cloudflare::KV::Error: KV KV: KV GET failed: 400 Invalid key_count_limit of 5000. Please specify an integer less than 1000. (cause JS::Error)
+no binding: Cloudflare::Workers::Error: no binding named NOPE in the deployment's configuration
+a variable: Cloudflare::Workers::Error: the binding GREETING is not a KV namespace
+another kind: Cloudflare::Workers::Error: the binding UP is not a KV namespace

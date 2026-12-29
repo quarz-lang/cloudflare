@@ -1,0 +1,228 @@
+require "js"
+require "json"
+
+# A Workers KV namespace, from [Workers.kv]:
+#
+# ```quarz no_run
+# KV = Cloudflare::Workers.kv("KV")
+#
+# app = HTTP.handler do |req|
+#   KV.put("last", req.path, ttl: 1.hours)
+#   HTTP::Server::Response.text(KV.get("greeting") || "hello")
+# end
+# Cloudflare::Workers.serve(app)
+# ```
+#
+# It holds the binding's name only and looks it up in the event being
+# served at each call, so it can sit in a constant and be shared by
+# tasks. A call outside an event, one whose binding is missing and one
+# whose binding is not a KV namespace raise [Workers::Error].
+#
+# What the runtime refuses or fails at (an empty key, one over 512 bytes,
+# a `ttl` under 60 seconds, a write to one key more often than once a
+# second) raises [KV::Error] with the runtime's message.
+#
+# KV is eventually consistent: a read may give a value replaced up to a
+# minute ago, or none for one just written elsewhere.
+class KV
+  include Shareable
+
+  @name: String
+
+  # A call the runtime refused or failed at, with its message and the
+  # [JS::Error] as the cause; or a value KV cannot give back as it was.
+  class Error < Workers::Error
+  end
+
+  # A value with its metadata ([KV#get_with_metadata]).
+  data Entry(
+    # The value.
+    bytes: Bytes,
+    # The metadata it was written with, nil for none.
+    metadata: JSON::Value?
+  )
+    # The value as text; [KV::Error] when it is not UTF-8.
+    def text -> String = KV.decode(bytes)
+  end
+
+  # A key as [KV#list] gives it.
+  data Key(
+    # The key.
+    name: String,
+    # When it expires, nil for never.
+    expires_at: Time?,
+    # The metadata it was written with, nil for none.
+    metadata: JSON::Value?
+  )
+  end
+
+  # Keys as [KV#list] gives them.
+  data Page(
+    # The keys, sorted by their UTF-8 bytes.
+    keys: Array[Key],
+    # What gives the next page, nil when this is the last. A page may be
+    # empty with more to come.
+    cursor: String?
+  )
+  end
+
+  # :nodoc:
+  # ([Workers.kv] makes one.)
+  def initialize(@name: String); end
+
+  # The binding's name.
+  def name -> String = @name
+
+  # The value of `key` as text, nil when there is none. [KV::Error] when
+  # it is not UTF-8, where JS replaces the bytes that are not
+  # ([#get_bytes] gives any value).
+  def get(key: String) -> String?
+    bytes = get_bytes(key)
+    bytes ? KV.decode(bytes) : nil
+  end
+
+  # The value of `key`, nil when there is none.
+  def get_bytes(key: String) -> Bytes?
+    value = calling { binding.call("get", key, "arrayBuffer").await }
+    value.null? ? nil : value.as_bytes
+  end
+
+  # The value of `key` parsed as JSON, its integers exact; nil when there
+  # is none (a stored `null` is a [JSON::Value::Null]). A value that is
+  # not JSON raises [JSON::ParseError].
+  def get_json(key: String) -> JSON::Value?
+    text = get(key)
+    text ? JSON.parse(text) : nil
+  end
+
+  # The value of `key` and its metadata, nil when there is none.
+  # [KV::Error] for metadata with a number past 2^53 - 1 either way,
+  # which JS may have rounded.
+  def get_with_metadata(key: String) -> Entry?
+    found = calling { binding.call("getWithMetadata", key, "arrayBuffer").await }
+    value = found.get("value")
+    value.null? ? nil : Entry.new(value.as_bytes, metadata_of(found.get("metadata")))
+  end
+
+  # Writes `value` under `key`, replacing what is there, its metadata and
+  # its expiry included.
+  #
+  # - `ttl` makes it expire that long from now, `expires_at` at that
+  #   time (its whole second); KV takes no less than 60 seconds ahead,
+  #   and no time after 2038-01-19 (32 bits).
+  # - `metadata` is kept beside it (at most 1024 bytes as JSON) and comes
+  #   with [#get_with_metadata] and [#list].
+  #
+  # ## Raises
+  #
+  # [ArgumentError] for both `ttl` and `expires_at`, for a `ttl` that is
+  # not whole seconds, and for metadata with a number past 2^53 - 1 either
+  # way, which JS could round.
+  def put(key: String, value: String | Bytes, *, ttl: Duration? = nil, expires_at: Time? = nil,
+          metadata: JSON::Value? = nil) -> Void
+    raise ArgumentError.new("both ttl and expires_at") if ttl && expires_at
+    seconds = ttl ? ttl.to_f.to_i : nil
+    raise ArgumentError.new("a ttl that is not whole seconds: #{ttl}") if seconds && ttl != seconds.seconds
+    raise ArgumentError.new("metadata with #{UNSAFE}") if metadata && !KV.safe?(metadata)
+    kv = binding
+    options = JS.object({})
+    options.set("expirationTtl", seconds) if seconds
+    options.set("expiration", expires_at.to_i) if expires_at
+    options.set("metadata", JS.parse(JSON.generate(metadata))) if metadata
+    calling { kv.call("put", key, value, options).await }
+  end
+
+  # Deletes `key`; nothing happens when it is not there.
+  def delete(key: String) -> Void
+    calling { binding.call("delete", key).await }
+  end
+
+  # The keys that start with `prefix`, at most `limit` of them (KV takes
+  # up to 1000): the first ones, or those after the page whose
+  # [Page#cursor] is `cursor`.
+  #
+  # ```quarz no_run
+  # kv = Cloudflare::Workers.kv("KV")
+  # cursor: String? = nil
+  # loop do
+  #   page = kv.list(prefix: "user:", cursor: cursor)
+  #   page.keys.each { |k| puts k.name }
+  #   cursor = page.cursor
+  #   break if cursor.nil?
+  # end
+  # ```
+  #
+  # ## Raises
+  #
+  # [KV::Error] for metadata with a number past 2^53 - 1 either way, as
+  # [#get_with_metadata].
+  def list(*, prefix: String = "", limit: Int = 1000, cursor: String? = nil) -> Page
+    kv = binding
+    options = JS.object({"prefix" => prefix, "limit" => limit})
+    options.set("cursor", cursor) if cursor
+    found = calling { kv.call("list", options).await }
+    keys = found.get("keys")
+    made = (0...keys.get("length").as_int).map do |i|
+      key = keys[i]
+      at = key.get("expiration")
+      Key.new(key.get("name").as_string, at.undefined? || at.null? ? nil : Time.at(at.as_int),
+              metadata_of(key.get("metadata")))
+    end
+    Page.new(made, found.get("list_complete").as_bool ? nil : found.get("cursor").as_string)
+  end
+
+  # :nodoc:
+  UNSAFE = "a number past 2^53 - 1 (JS may round it: keep it as a string)"
+
+  # :nodoc:
+  # `bytes` as text.
+  def self.decode(bytes: Bytes) -> String
+    bytes.decode? || raise(Error.new("the value is not UTF-8: read it with get_bytes"))
+  end
+
+  # :nodoc:
+  # Whether every number of `value` is one JS keeps apart from its
+  # neighbours. (A float past the bound is refused too, though JS may hold
+  # it exactly: once through JS, it cannot be told from a rounded
+  # integer.)
+  def self.safe?(value: JSON::Value) -> Bool
+    if (n = value.as_f?)
+      n.abs <= 9_007_199_254_740_991.0
+    elsif (items = value.as_a?)
+      items.all? { |v| safe?(v) }
+    elsif (members = value.as_h?)
+      members.values.all? { |v| safe?(v) }
+    else
+      true
+    end
+  end
+
+  # The namespace in the event's `env`. (Known by a method no other
+  # binding has; but a service binding, a `Fetcher`, answers that it has
+  # every method, for its RPC.)
+  private def binding -> JS::Value
+    value = Workers.binding(@name)
+    unless value.typeof == "object" && value.get("getWithMetadata").typeof == "function" &&
+           value.get("constructor").get("name").to_s != "Fetcher"
+      raise Workers::Error.new("the binding #{@name} is not a KV namespace")
+    end
+    value
+  end
+
+  # Runs the block, what JS throws as [KV::Error].
+  private def calling(&: () -> JS::Value) -> JS::Value
+    begin
+      yield
+    rescue JS::Error => e
+      raise Error.new("KV #{@name}: #{e.message}")
+    end
+  end
+
+  # Metadata as KV gives it (a JS value, null or undefined for none).
+  private def metadata_of(js: JS::Value) -> JSON::Value?
+    return nil if js.null? || js.undefined?
+    value = JSON.parse(JS.stringify(js))
+    raise Error.new("KV #{@name}: metadata with #{UNSAFE}") unless KV.safe?(value)
+    value
+  end
+end
