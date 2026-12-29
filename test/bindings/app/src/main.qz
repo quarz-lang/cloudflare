@@ -5,6 +5,7 @@ require "js"
 require "json"
 
 KV = Cloudflare::Workers.kv("KV")
+DB = Cloudflare::Workers.d1("DB")
 
 def line(name: String, &: () -> String) -> String
   got = begin
@@ -88,11 +89,89 @@ def refusals -> String
     line("another kind") { Cloudflare::Workers.kv("UP").get("a").inspect }
 end
 
+def statement(sql: String, params: Array[Cloudflare::D1::Param] = []) -> Cloudflare::D1::Statement
+  Cloudflare::D1::Statement.new(sql, params)
+end
+
+def changed(r: Cloudflare::D1::Result) -> String = "#{r.changes} #{r.last_row_id}"
+
+def d1_rows -> String
+  line("none") { DB.exec("CREATE TABLE v (i INTEGER, r REAL, s TEXT, b BLOB, x)"); DB.query("SELECT * FROM v").size.inspect } +
+    line("every kind") {
+      DB.exec("INSERT INTO v VALUES (?, ?, ?, ?, ?)", [42, 1.5, "h\u00e9\0", b"\x00\xff", nil])
+      r = DB.query("SELECT * FROM v")[0]
+      "#{r.columns} #{r.int("i")} #{r.float("r")} #{r.string("s").inspect} #{r.bytes("b").inspect} #{r.int?("x").inspect}"
+    } +
+    line("empty text, BLOB") {
+      r = DB.query("SELECT ? AS s, ? AS b", ["", Bytes.new])[0]
+      "#{r.string("s").inspect} #{r.bytes("b").inspect}"
+    } +
+    line("bools") { r = DB.query("SELECT ? AS t, ? AS f", [true, false])[0]; "#{r.bool("t")} #{r.bool("f")}" } +
+    line("columns of one name") { r = DB.query("SELECT 1 AS a, 2 AS a")[0]; "#{r.columns} #{r.int("a")} #{r.int(1)}" } +
+    line("a whole REAL") { r = DB.query("SELECT 2.0 AS x")[0]; "#{r.float("x")} #{r.int("x")}" } +
+    line("a large REAL") { DB.query("SELECT 1e300 AS x, 1e20 AS y").map { |r| "#{r.float("x")} #{r.float("y")}" }[0] } +
+    line("an infinite REAL") { DB.query("SELECT 9e999 AS x")[0].float?("x").inspect } +
+    line("2^53 - 1") { DB.query("SELECT 9007199254740991 AS x")[0].int("x").inspect } +
+    line("2^53 + 1") { DB.query("SELECT 9007199254740993 AS x")[0].int("x").inspect } +
+    line("... as text") { DB.query("SELECT CAST(9007199254740993 AS TEXT) AS x")[0].string("x") } +
+    line("the least integer") { DB.query("SELECT -9223372036854775807 - 1 AS x")[0].int("x").inspect } +
+    line("an Int parameter") { DB.query("SELECT ? / 2 AS x, CAST(?1 AS INTEGER) / 2 AS y", [5]).map { |r| "#{r.float("x")} #{r.int("y")}" }[0] } +
+    line("an Int in a TEXT column") {
+      DB.exec("CREATE TABLE tx (s TEXT)")
+      DB.exec("INSERT INTO tx VALUES (?), (?)", [7, "7"])
+      DB.query("SELECT s FROM tx").map { |r| r.string("s") }.inspect
+    } +
+    line("a large id as text") {
+      DB.exec("CREATE TABLE big (id INTEGER PRIMARY KEY)")
+      done = DB.exec("INSERT INTO big VALUES (?)", ["9007199254740993"])
+      "#{done.changes} " + DB.query("SELECT typeof(id) AS t, CAST(id AS TEXT) AS x FROM big").map { |r| "#{r.string("t")} #{r.string("x")}" }[0]
+    } +
+    line("... its last_row_id") { DB.exec("SELECT 1").last_row_id.inspect } +
+    line("RETURNING") { DB.query("INSERT INTO v (i) VALUES (?), (?) RETURNING i", [1, 2]).map { |r| r.int("i") }.inspect } +
+    line("5000 rows") {
+      rows = DB.query("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 5000) SELECT n FROM c")
+      "#{rows.size} #{rows.map { |r| r.int("n") }.sum}"
+    }
+end
+
+def d1_changes -> String
+  line("exec") { DB.exec("CREATE TABLE c (id INTEGER PRIMARY KEY, n INTEGER UNIQUE)"); changed(DB.exec("INSERT INTO c (n) VALUES (1), (2)")) } +
+    line("no change") { changed(DB.exec("UPDATE c SET n = 9 WHERE id = 99")) } +
+    line("delete") { changed(DB.exec("DELETE FROM c WHERE n = ?", [2])) } +
+    line("batch") { DB.batch([statement("INSERT INTO c (n) VALUES (?)", [5]), statement("UPDATE c SET n = n + 1")]).map { |r| changed(r) }.inspect } +
+    line("empty batch") { DB.batch([]).inspect } +
+    line("failing batch") { DB.batch([statement("INSERT INTO c (n) VALUES (7)"), statement("INSERT INTO c (n) VALUES (7)")]).inspect } +
+    line("a comment in a batch") { DB.batch([statement("INSERT INTO c (n) VALUES (?)", [20]), statement("-- none")]).size.inspect } +
+    line("... took effect") { DB.query("SELECT n FROM c ORDER BY n").map { |r| r.int("n") }.inspect } +
+    line("a bad parameter in a batch") { DB.batch([statement("DELETE FROM c"), statement("SELECT ?", [1.0 / 0.0])]).inspect } +
+    line("... left nothing") { DB.query("SELECT n FROM c ORDER BY n").map { |r| r.int("n") }.inspect } +
+    line("several tasks") {
+      got = Task.scope { |s| (1..20).map { |i| s.spawn { DB.query("SELECT ? AS x", [i])[0].int("x") } }.map(&:await) }
+      (got == (1..20).to_a).inspect
+    }
+end
+
+def d1_refusals -> String
+  line("missing binding") { Cloudflare::Workers.d1("NOPE").query("SELECT 1").inspect } +
+    line("a KV namespace") { Cloudflare::Workers.d1("KV").query("SELECT 1").inspect } +
+    line("a variable") { Cloudflare::Workers.d1("GREETING").query("SELECT 1").inspect } +
+    line("a service") { Cloudflare::Workers.d1("UP").query("SELECT 1").inspect } +
+    line("D1 as KV") { Cloudflare::Workers.kv("DB").get("a").inspect } +
+    line("syntax") { DB.query("SELEC 1").inspect } +
+    line("constraint") { DB.exec("INSERT INTO c (id) VALUES (1)").inspect } +
+    line("too few parameters") { DB.query("SELECT ?, ?", [1]).inspect } +
+    line("BEGIN") { DB.exec("BEGIN").changes.inspect } +
+    line("NaN") { DB.query("SELECT ?", [0.0 / 0.0]).inspect }
+end
+
 app = HTTP.handler do |req|
   text = case req.path
          when "/vars" then variables
          when "/values" then values
          when "/lists" then lists
+         when "/d1-rows" then d1_rows
+         when "/d1-changes" then d1_changes
+         when "/d1-refusals" then d1_refusals
          when "/refusals" then refusals
          else "no route\n"
          end

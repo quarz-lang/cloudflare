@@ -6,7 +6,7 @@ This cog is the Quarz project's, not Cloudflare's: it is not made, endorsed or s
 
 ## Use
 
-`Cloudflare::Workers` serves an `HTTP::Handler` (`serve`), sends subrequests (`fetch`; once `serve` was called, `HTTP::Client` and `HTTP.get` do too), reads the deployment's variables (`var`), its KV namespaces (`kv`) and its other bindings (`env`), and runs work after a response (`wait_until`). `serve` streams both bodies, the request's and the response's. Its API documentation says what each does on Workers, and what it means for a program there.
+`Cloudflare::Workers` serves an `HTTP::Handler` (`serve`), sends subrequests (`fetch`; once `serve` was called, `HTTP::Client` and `HTTP.get` do too), reads the deployment's variables (`var`), its KV namespaces (`kv`), its D1 databases (`d1`) and its other bindings (`env`), and runs work after a response (`wait_until`). `serve` streams both bodies, the request's and the response's. Its API documentation says what each does on Workers, and what it means for a program there.
 
 ```quarz
 require "http"

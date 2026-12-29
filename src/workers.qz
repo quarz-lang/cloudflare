@@ -6,8 +6,8 @@ require "js"
 # (quarz#1681): its requests served by an [HTTP::Handler], as
 # [HTTP::Server] serves them ([Workers.serve]), its subrequests sent by
 # [HTTP::Client], or read whole by [Workers.fetch], its bindings
-# ([Workers.var], [Workers.kv], [Workers.env]) and its work after a
-# response ([Workers.wait_until]).
+# ([Workers.var], [Workers.kv], [Workers.d1], [Workers.env]) and its work
+# after a response ([Workers.wait_until]).
 #
 # ```quarz no_run
 # app = HTTP::Router.build do |r|
@@ -125,8 +125,9 @@ module Workers
   # value = Cloudflare::Workers.env.get("KV").call("get", "key").await
   # ```
   #
-  # [Workers.var] reads a variable and [Workers.kv] gives a KV namespace;
-  # the other bindings are reached through [JS::Value]. The promises and
+  # [Workers.var] reads a variable, [Workers.kv] gives a KV namespace and
+  # [Workers.d1] a D1 database; the other bindings are reached through
+  # [JS::Value]. The promises and
   # streams a binding's calls give are the request's I/O, usable only
   # within it.
   #
@@ -164,6 +165,10 @@ module Workers
   # The KV namespace bound as `name` in the deployment's configuration.
   # Nothing is looked up until it is used, so a constant can hold it.
   def self.kv(name: String) -> KV = KV.new(name)
+
+  # The D1 database bound as `name` in the deployment's configuration.
+  # Nothing is looked up until it is used, so a constant can hold it.
+  def self.d1(name: String) -> D1 = D1.new(name)
 
   # :nodoc:
   # The binding `name` of the event being served, [Error] without one.
@@ -371,7 +376,7 @@ module Workers
   # A Workers call made where it cannot work: outside an event (a
   # request being served), where the runtime has no request for its I/O,
   # or on a binding the deployment does not have. A binding's own errors
-  # ([KV::Error]) are below it.
+  # ([KV::Error], [D1::Error]) are below it.
   class Error < StandardError
   end
 

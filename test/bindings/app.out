@@ -43,3 +43,45 @@ null: Cloudflare::Workers::Error: the binding NUL is not a KV namespace
 no binding: Cloudflare::Workers::Error: no binding named NOPE in the deployment's configuration
 a variable: Cloudflare::Workers::Error: the binding GREETING is not a KV namespace
 another kind: Cloudflare::Workers::Error: the binding UP is not a KV namespace
+/d1-rows 200
+none: 0
+every kind: ["i", "r", "s", "b", "x"] 42 1.5 "hé\u0000" b"\x00\xff" nil
+empty text, BLOB: "" b""
+bools: true false
+columns of one name: ["a", "a"] 1 2
+a whole REAL: 2.0 2
+a large REAL: 1.0e+300 1.0e+20
+an infinite REAL: nil
+2^53 - 1: 9007199254740991
+2^53 + 1: Cloudflare::D1::Error: column "x" is past 2^53 - 1, where JS rounds: select CAST(... AS TEXT)
+... as text: 9007199254740993
+the least integer: Cloudflare::D1::Error: column "x" is past 2^53 - 1, where JS rounds: select CAST(... AS TEXT)
+an Int parameter: 2.5 2
+an Int in a TEXT column: ["7.0", "7"]
+a large id as text: 1 integer 9007199254740993
+... its last_row_id: Cloudflare::D1::Error: last_row_id is past 2^53 - 1, where JS rounds
+RETURNING: [1, 2]
+5000 rows: 5000 12502500
+/d1-changes 200
+exec: 2 2
+no change: 0 2
+delete: 1 2
+batch: ["1 2", "2 2"]
+empty batch: []
+failing batch: Cloudflare::D1::Error: D1 DB: D1_ERROR: UNIQUE constraint failed: c.n: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_UNIQUE) (cause JS::Error)
+a comment in a batch: Cloudflare::D1::Error: D1 DB: the batch took effect, but gave 1 results for 2 statements (is one empty, or only a comment?)
+... took effect: [2, 6, 20]
+a bad parameter in a batch: ArgumentError: parameter 1 is Infinity, which D1 takes for NULL
+... left nothing: [2, 6, 20]
+several tasks: true
+/d1-refusals 200
+missing binding: Cloudflare::Workers::Error: no binding named NOPE in the deployment's configuration
+a KV namespace: Cloudflare::Workers::Error: the binding KV is not a D1 database
+a variable: Cloudflare::Workers::Error: the binding GREETING is not a D1 database
+a service: Cloudflare::Workers::Error: the binding UP is not a D1 database
+D1 as KV: Cloudflare::Workers::Error: the binding DB is not a KV namespace
+syntax: Cloudflare::D1::Error: D1 DB: D1_ERROR: near "SELEC": syntax error at offset 0: SQLITE_ERROR (cause JS::Error)
+constraint: Cloudflare::D1::Error: D1 DB: D1_ERROR: UNIQUE constraint failed: c.id: SQLITE_CONSTRAINT (extended: SQLITE_CONSTRAINT_PRIMARYKEY) (cause JS::Error)
+too few parameters: Cloudflare::D1::Error: D1 DB: D1_ERROR: Wrong number of parameter bindings for SQL query. (cause JS::Error)
+BEGIN: Cloudflare::D1::Error: D1 DB: D1_ERROR: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing. (cause JS::Error)
+NaN: ArgumentError: parameter 1 is NaN, which D1 takes for NULL
