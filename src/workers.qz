@@ -7,7 +7,8 @@ require "js"
 # [HTTP::Server] serves them ([Workers.serve]), its subrequests sent by
 # [HTTP::Client], or read whole by [Workers.fetch], its bindings
 # ([Workers.var], [Workers.kv], [Workers.d1], [Workers.r2],
-# [Workers.env]) and its work after a response ([Workers.wait_until]).
+# [Workers.service], [Workers.env]) and its work after a response
+# ([Workers.wait_until]).
 #
 # ```quarz no_run
 # app = HTTP::Router.build do |r|
@@ -126,9 +127,10 @@ module Workers
   # ```
   #
   # [Workers.var] reads a variable, [Workers.kv] gives a KV namespace,
-  # [Workers.d1] a D1 database and [Workers.r2] an R2 bucket; the other
-  # bindings are reached through [JS::Value]. The promises and streams a
-  # binding's calls give are the request's I/O, usable only within it.
+  # [Workers.d1] a D1 database, [Workers.r2] an R2 bucket and
+  # [Workers.service] another Worker; the other bindings are reached
+  # through [JS::Value]. The promises and streams a binding's calls give
+  # are the request's I/O, usable only within it.
   #
   # Outside an event ([JS.in_event?]), or in one that [Workers.serve] is
   # not serving (a program calling [JS.serve] itself), it raises [Error].
@@ -172,6 +174,10 @@ module Workers
   # The R2 bucket bound as `name` in the deployment's configuration.
   # Nothing is looked up until it is used, so a constant can hold it.
   def self.r2(name: String) -> R2 = R2.new(name)
+
+  # The Worker bound as `name` in the deployment's configuration.
+  # Nothing is looked up until it is used, so a constant can hold it.
+  def self.service(name: String) -> Service = Service.new(name)
 
   # :nodoc:
   # The binding `name` of the event being served, [Error] without one.
@@ -473,16 +479,24 @@ module Workers
                  headers: HTTP::Headers | Hash[String, String] = HTTP::Headers.empty,
                  body: String | Bytes | Nil = nil, timeout: Duration? = nil,
                  max_redirects: Int = 10, max_body_bytes: Int = 16_777_216) -> HTTP::Client::Response
+    send_whole("Cloudflare::Workers.fetch", TRANSPORT, url, method, headers, body, timeout, max_redirects, max_body_bytes)
+  end
+
+  # :nodoc:
+  # [Workers.fetch] through `transport`, for the method `what`.
+  def self.send_whole(what: String, transport: HTTP::Transport, url: String | URI, method: String,
+                      headers: HTTP::Headers | Hash[String, String], body: String | Bytes | Nil,
+                      timeout: Duration?, max_redirects: Int, max_body_bytes: Int) -> HTTP::Client::Response
     content = case body
               in String => s then HTTP::Content::Text.new(s)
               in Bytes => b then HTTP::Content::Binary.new(b)
               in Nil then HTTP::Content::Empty
               end
     req = HTTP::Client::Request.new(method, url, headers: headers, body: content)
-    in_event!("Cloudflare::Workers.fetch")
+    in_event!(what)
     raise ArgumentError.new("max_redirects is negative: #{max_redirects}") if max_redirects < 0
     raise ArgumentError.new("max_body_bytes is negative: #{max_body_bytes}") if max_body_bytes < 0
-    client = HTTP::Client.new(transport: TRANSPORT, proxy: nil, read_timeout: NO_LIMIT,
+    client = HTTP::Client.new(transport: transport, proxy: nil, read_timeout: NO_LIMIT,
                               max_redirects: max_redirects, max_body_bytes: max_body_bytes)
     return whole(client, req) if timeout.nil?
     begin

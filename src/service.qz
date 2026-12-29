@@ -1,0 +1,67 @@
+require "http"
+
+# Another Worker, called without the network: a service binding, from
+# [Workers.service]:
+#
+# ```quarz no_run
+# USERS = Cloudflare::Workers.service("USERS")
+#
+# app = HTTP.handler do |req|
+#   res = USERS.fetch("https://users/by-name/alice", timeout: 5.seconds)
+#   HTTP::Server::Response.text(res.success? ? res.body.read : "nobody")
+# end
+# Cloudflare::Workers.serve(app)
+# ```
+#
+# It holds the binding's name only and looks it up in the event being
+# served at each request, so it can sit in a constant and be shared by
+# tasks. A call outside an event, one whose binding is missing and one
+# whose binding is not a service raise [Workers::Error].
+#
+# The URL's scheme is `http` or `https`, and its host one that
+# [Workers.fetch] takes. The bound Worker gets every request, whatever the
+# host, and sees the URL as JS writes it (`http://USERS/a/../b` is
+# `http://users/b`). So does it get those of redirects, whatever host they
+# name; but one to another origin (the scheme, the host or the port)
+# loses `Authorization` and `Cookie`, as with any [HTTP::Client].
+class Service
+  include Shareable
+
+  @name: String
+  @transport: FetchTransport
+
+  # The called Worker raised, or gave no response (it has no `fetch`, or
+  # was stopped), or its body failed while it was read. The message has
+  # what the runtime gives of the exception, the [JS::Error] that is the
+  # cause: as a rule its name and its message.
+  class Error < HTTP::Client::Error
+  end
+
+  # :nodoc:
+  # ([Workers.service] makes one.)
+  def initialize(@name: String)
+    @transport = FetchTransport.new(@name)
+  end
+
+  # The binding's name.
+  def name -> String = @name
+
+  # Sends a request to the Worker and gives its response, the body read
+  # whole: [Workers.fetch], with its parameters, limits and errors, but
+  # that an exception in the called Worker is [Service::Error].
+  def fetch(url: String | URI, *, method: String = "GET",
+            headers: HTTP::Headers | Hash[String, String] = HTTP::Headers.empty,
+            body: String | Bytes | Nil = nil, timeout: Duration? = nil,
+            max_redirects: Int = 10, max_body_bytes: Int = 16_777_216) -> HTTP::Client::Response
+    Workers.send_whole("Cloudflare::Service#fetch", @transport, url, method, headers, body, timeout, max_redirects,
+                       max_body_bytes)
+  end
+
+  # What sends an [HTTP::Client]'s requests to the Worker, for a response
+  # read as it comes or for the client's own options:
+  #
+  # ```quarz no_run
+  # users = HTTP::Client.new(transport: Cloudflare::Workers.service("USERS").transport)
+  # ```
+  def transport -> HTTP::Transport = @transport
+end

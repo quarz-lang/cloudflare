@@ -4,9 +4,16 @@ require "js"
 # :nodoc:
 # The runtime's `fetch` as an [HTTP::Transport]: what sends
 # [HTTP::Client]'s requests on Workers ([Workers.serve] installs it) and
-# [Workers.fetch]'s.
+# [Workers.fetch]'s. With a service binding's name, that binding's `fetch`
+# instead ([Service]), looked up in the event being served at each
+# request.
 class FetchTransport
   include HTTP::Transport
+
+  @service: String?
+
+  # :nodoc:
+  def initialize(@service: String? = nil); end
 
   # :nodoc:
   # The methods the runtime's `fetch` refuses (workerd sends `TRACE`,
@@ -93,7 +100,7 @@ class FetchTransport
     done = false
     begin
       promise = begin
-        JS.global.call("fetch", req.url.to_s, init)
+        fetcher.call("fetch", req.url.to_s, init)
       rescue JS::Error => e
         raise ArgumentError.new("the runtime refuses the request: #{e.message}")
       end
@@ -104,7 +111,7 @@ class FetchTransport
       end
       fields = decoded(response_headers_of(res.get("headers")), res)
       stream = res.get("body")
-      source = stream.null? || stream.undefined? ? nil : Source.new(stream, controller)
+      source = stream.null? || stream.undefined? ? nil : Source.new(stream, controller, @service)
       answer = HTTP::Transport::Answer.new(res.get("status").as_int, fields, source)
       done = true
       answer
@@ -122,7 +129,9 @@ class FetchTransport
     @controller: JS::Value
     var @reader: JS::Value? = nil
 
-    def initialize(@stream: JS::Value, @controller: JS::Value); end
+    @service: String?
+
+    def initialize(@stream: JS::Value, @controller: JS::Value, @service: String?); end
 
     def read -> Bytes
       reader = @reader || @stream.call("getReader")
@@ -136,7 +145,7 @@ class FetchTransport
         return piece unless piece.empty?
       end
     rescue JS::Error => e
-      raise HTTP::Client::ConnectError.new("the response's body failed: #{e.message}")
+      raise FetchTransport.thrown(@service, e) || HTTP::Client::ConnectError.new("the response's body failed: #{e.message}")
     end
 
     # The request is aborted, which drops what was not read. (It waits for
@@ -149,6 +158,34 @@ class FetchTransport
         nil
       end
     end
+  end
+
+  # :nodoc:
+  # The error for what came from the Worker behind the binding `service`,
+  # nil when `e` is the runtime's own (a request it refuses, a connection
+  # it cannot make): the former comes with `remote` true, whatever was
+  # thrown (measured on workerd 1.20261208.1). Nil without a binding too:
+  # the global `fetch` may reject with `remote` true for a connection that
+  # failed (seen on miniflare).
+  def self.thrown(service: String?, e: JS::Error) -> Exception?
+    return nil if service.nil?
+    value = e.value
+    return nil if value.nil? || value.typeof != "object" || value.null?
+    remote = value.get("remote")
+    return nil unless remote.typeof == "boolean" && remote.as_bool
+    Service::Error.new("the service #{service} raised #{e.js_name || "an error"}: #{e.message}")
+  end
+
+  # What has the `fetch`: the binding, else the global object. (A service
+  # binding answers that it has any method; the others have no `fetch`.)
+  private def fetcher -> JS::Value
+    service = @service
+    return JS.global if service.nil?
+    value = Workers.binding(service)
+    unless value.typeof == "object" && !value.null? && value.get("fetch").typeof == "function"
+      raise Workers::Error.new("the binding #{service} is not a service")
+    end
+    value
   end
 
   # Raises [Workers::Error] outside an event.
@@ -175,7 +212,10 @@ class FetchTransport
   # does not know, a header name), an `Error` for the connection
   # ("Network connection lost.", a host that does not resolve).
   private def failure(e: JS::Error) -> Exception
-    if e.js_name == "TypeError"
+    thrown = FetchTransport.thrown(@service, e)
+    if thrown
+      thrown
+    elsif e.js_name == "TypeError"
       ArgumentError.new("the runtime refuses the request: #{e.message}")
     else
       HTTP::Client::ConnectError.new("the subrequest failed: #{e.message}")

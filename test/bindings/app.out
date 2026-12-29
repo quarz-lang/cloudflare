@@ -129,3 +129,32 @@ a range of an empty object: Cloudflare::R2::Error: R2 FILES: get: The requested 
 large metadata: Cloudflare::R2::Error: R2 FILES: put: Your metadata headers exceed the maximum allowed metadata size. (10012) (cause JS::Error)
 ... left the object: 5 "hello"
 __proto__: ArgumentError: metadata named __proto__
+/service 200
+echo: 200 http://users:8080/echo?a=b%20c "POST http://users:8080/echo?a=b%20c 1 hé"
+bytes, any host: 200 https://nowhere.invalid/echo "PUT https://nowhere.invalid/echo null ab"
+status: 418 http://up/teapot "tea"
+gzip: 200 http://up/gzip "hello" nil
+cookies: 204 ["a=1", "b=2"]
+redirect: 200 https://elsewhere.test/echo "GET https://elsewhere.test/echo null "
+... not followed: 302
+max_body_bytes: HTTP::Client::ResponseTooLarge
+timeout: HTTP::Client::TimeoutError
+a client: 200 http://up/echo "GET http://up/echo null "
+... a body as it comes: 100000
+several tasks: true
+/service-errors 200
+raised: Cloudflare::Service::Error: the service UP raised RangeError: boom (cause JS::Error)
+a TypeError: Cloudflare::Service::Error: the service UP raised TypeError: theirs (cause JS::Error)
+text: Cloudflare::Service::Error: the service UP raised Error: text (cause JS::Error)
+while the body is read: Cloudflare::Service::Error: the service UP raised RangeError: cut (cause JS::Error)
+a client: Cloudflare::Service::Error: the service UP raised RangeError: boom (cause JS::Error)
+... its body: Cloudflare::Service::Error: the service UP raised RangeError: cut (cause JS::Error)
+a refused method: ArgumentError
+a method the runtime refuses: ArgumentError
+no connection: HTTP::Client::ConnectError
+another scheme: ArgumentError
+missing binding: Cloudflare::Workers::Error: no binding named NOPE in the deployment's configuration
+a KV namespace: Cloudflare::Workers::Error: the binding KV is not a service
+a D1 database: Cloudflare::Workers::Error: the binding DB is not a service
+an R2 bucket: Cloudflare::Workers::Error: the binding FILES is not a service
+a variable: Cloudflare::Workers::Error: the binding GREETING is not a service

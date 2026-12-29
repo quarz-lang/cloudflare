@@ -1,0 +1,21 @@
+require "test"
+
+# What of a service binding runs on the host; the rest is
+# test/bindings/run.sh's.
+class ServiceTest < Test::Case
+  UP = Cloudflare::Workers.service("UP")
+
+  def test_outside_an_event
+    assert_equal "UP", UP.name
+    client = HTTP::Client.new(transport: UP.transport)
+    [-> { UP.fetch("http://up/"); nil }, -> { client.get("http://up/"); nil }].each do |f|
+      e = assert_raise(Cloudflare::Workers::Error) { f.call }
+      assert_match(/outside an event/, e.message)
+    end
+  end
+
+  def test_an_error_is_the_clients
+    e: HTTP::Client::Error = Cloudflare::Service::Error.new("x")
+    assert_equal "x", e.message
+  end
+end
