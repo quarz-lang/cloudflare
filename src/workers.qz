@@ -4,8 +4,8 @@ require "js"
 # The Cloudflare Workers runtime, for a program built with
 # `quarz build --target wasm32-wasip1 --js` and deployed as a Worker
 # (quarz#1681): its requests served by an [HTTP::Handler], as
-# [HTTP::Server] serves them ([Workers.serve]), its subrequests sent as
-# [HTTP::Client] sends them ([Workers.fetch]), its bindings
+# [HTTP::Server] serves them ([Workers.serve]), its subrequests sent by
+# [HTTP::Client], or read whole by [Workers.fetch], its bindings
 # ([Workers.var], [Workers.kv], [Workers.env]) and its work after a
 # response ([Workers.wait_until]).
 #
@@ -65,6 +65,18 @@ module Workers
   #   without it), as is an invalid status or header, and a response that
   #   cannot be sent.
   #
+  # It also gives the program's [HTTP::Client]s the runtime's `fetch`
+  # ([HTTP::Transport.install]), unless the program installed a transport
+  # of its own: [HTTP.get], a client made before (in a constant, by a
+  # library) and one made later all send subrequests, within an event.
+  # What [Workers.fetch] says of the runtime holds for them; the
+  # response's body is read as the program asks for it, and a client's
+  # settings are as [HTTP::Client.new] says with a transport
+  # (`allow_address` raises). A request whose body is written piece by
+  # piece ([HTTP::Client::Request.stream]) raises [ArgumentError]: it is
+  # not sent yet (quarz-lang/cloudflare#7). Outside an event, a request
+  # raises [Workers::Error], which is no [HTTP::Client::Error].
+  #
   # [HTTP::Server::Request#client_ip]
   # is taken from `CF-Connecting-IP` whoever sent the request: through a
   # service binding, the calling Worker sets it.
@@ -76,6 +88,8 @@ module Workers
                  on_error: (shareable (Exception, HTTP::Server::Request?) -> Void)? = nil)
     options = Options.new(max_body_bytes, max_response_bytes, write_timeout, on_error)
     JS.serve { |event| EVENT_ENV.with(event.get("env")) { answer(handler, options, event.get("request")) } }
+    # (After it: where it raises, on the host, clients keep their own.)
+    HTTP::Transport.install(TRANSPORT) if HTTP::Transport.installed.nil?
   end
 
   # :nodoc:
@@ -351,10 +365,14 @@ module Workers
   #   gives the redirect itself); a Location it cannot follow raises
   #   [HTTP::Client::RedirectError]. The runtime is asked not to follow
   #   them itself.
-  # - Only [HTTP::Client::Request#redirected] is shared with
-  #   [HTTP::Client]: the loop's control (when to follow, the count) and
-  #   the default `User-Agent` are copies of [HTTP::Client]'s (the
-  #   maintainer's decision, #1681).
+  # - It is an [HTTP::Client] over the runtime's `fetch`, as the program's
+  #   own clients are once [Workers.serve] was called; it differs from
+  #   them in reading the body before it returns, within `timeout`, and in
+  #   having no `read_timeout`.
+  # - Each request sent is an operation for [Trace]'s subscribers, whose
+  #   trace headers go out with it and are in the response's `request`.
+  # - The request's `Host`, `Content-Length` and `Transfer-Encoding` are
+  #   dropped: the runtime makes them.
   # - A response that is not 2xx is a value
   #   ([HTTP::Client::Response#ensure_success] raises for it).
   #
@@ -427,68 +445,31 @@ module Workers
     in_event!("Cloudflare::Workers.fetch")
     raise ArgumentError.new("max_redirects is negative: #{max_redirects}") if max_redirects < 0
     raise ArgumentError.new("max_body_bytes is negative: #{max_body_bytes}") if max_body_bytes < 0
-    refusal = unsendable(req)
-    raise ArgumentError.new(refusal) if refusal
-    return follow(req, max_redirects, max_body_bytes) if timeout.nil?
+    client = HTTP::Client.new(transport: TRANSPORT, proxy: nil, read_timeout: NO_LIMIT,
+                              max_redirects: max_redirects, max_body_bytes: max_body_bytes)
+    return whole(client, req) if timeout.nil?
     begin
-      Task.timeout(timeout) { follow(req, max_redirects, max_body_bytes) }
+      Task.timeout(timeout) { whole(client, req) }
     rescue Task::Timeout
       raise HTTP::Client::TimeoutError.new("the subrequest took longer than #{timeout}")
     end
   end
 
   # :nodoc:
-  # The methods the runtime's `fetch` refuses (workerd sends `TRACE`,
-  # which the Fetch standard forbids: the maintainer's decision, #1681).
-  FORBIDDEN_METHODS = ["CONNECT", "TRACK"]
+  TRANSPORT = FetchTransport.new
 
-  # Why `req` is not sent: nil when it is. Every request passes here
-  # before [Workers.round_trip], the first ([ArgumentError]) and each
-  # redirect's ([HTTP::Client::RedirectError]).
-  # - What the runtime's `fetch` would refuse (a TypeError, which would
-  #   read as a ConnectError), as JS's `Request` does, method names
-  #   case-insensitively.
-  # - An `Upgrade` field, which makes the runtime start a WebSocket
-  #   handshake this API has no use for.
-  # - A URL with userinfo, a host outside ASCII, or a URL the runtime
-  #   reads otherwise than [URI] (a `\` in the authority, a
-  #   percent-encoded host): the redirect rules and the caller's own
-  #   checks read [URI]'s, the runtime connects to the WHATWG URL's.
-  private def self.unsendable(req: HTTP::Client::Request) -> String?
-    upper = req.method.upcase
-    return "the runtime does not send a #{req.method} request" if FORBIDDEN_METHODS.include?(upper)
-    if (upper == "GET" || upper == "HEAD") && !req.body.is_a?(HTTP::Content::Empty)
-      return "the runtime does not send a #{req.method} request with a body"
-    end
-    return "an Upgrade field (the runtime would start a WebSocket handshake)" if req.headers.key?("upgrade")
-    return "a URL with userinfo (the runtime drops it): #{req.url.redacted}" if req.url.userinfo
-    host = req.url.host || ""
-    return "a host outside ASCII (write it in punycode): #{req.url.redacted}" unless host.ascii_only?
-    return "the runtime reads the URL #{req.url.redacted} otherwise" unless same_url?(req.url)
-    nil
-  end
+  # :nodoc:
+  # [Workers.fetch] has no `read_timeout`: longer than any event.
+  NO_LIMIT = 86_400.seconds
 
-  # Whether the runtime's `URL` gives `url` [URI]'s scheme, host and port,
-  # and no userinfo ([Workers.unsendable] refused [URI]'s, and an ASCII
-  # host's case is compared by ASCII rules only, as [URI#origin] does).
-  # (Its parsing differing in other parts, the path, does not change where
-  # the request goes.) A host either side normalizes (case aside) differs:
-  # it errs towards refusing.
-  private def self.same_url?(url: URI) -> Bool
-    js = begin
-      JS.global.get("URL").construct(url.to_s)
-    rescue JS::Error
-      return false
+  # The response of `req`, its body read whole; given up when that fails.
+  private def self.whole(client: HTTP::Client, req: HTTP::Client::Request) -> HTTP::Client::Response
+    res = client.request(req)
+    begin
+      res.with(body: HTTP::Body.of(res.body.read_bytes))
+    ensure
+      res.close
     end
-    scheme = URI.ascii_downcase(url.scheme)
-    return false unless js.get("protocol").as_string == "#{scheme}:"
-    host = URI.ascii_downcase(url.host || "")
-    host = "[#{host}]" if host.include?(":")
-    return false unless js.get("hostname").as_string == host
-    js_port = js.get("port").as_string
-    port = url.port || url.default_port
-    return false unless (js_port.empty? ? url.default_port : js_port.to_i) == port
-    js.get("username").as_string.empty? && js.get("password").as_string.empty?
   end
 
   # Raises [Error] outside an event ([JS.in_event?], the test
@@ -496,160 +477,5 @@ module Workers
   private def self.in_event!(what: String)
     return nil if JS.in_event?
     raise Error.new("#{what} outside an event: the runtime's I/O belongs to a request")
-  end
-
-  # The redirects followed, as [HTTP::Client] follows them.
-  private def self.follow(first: HTTP::Client::Request, max_redirects: Int, max_body_bytes: Int) -> HTTP::Client::Response
-    req = first
-    count = 0
-    loop do
-      js, controller = round_trip(req)
-      # (Whatever ends this round trip before its body was read to the end
-      # aborts its request: a redirect, a header refused, a body past the
-      # limit, a cancellation.)
-      finished = false
-      begin
-        status = js.get("status").as_int
-        headers = response_headers_of(js.get("headers"))
-        if HTTP::Client::Request.redirect_status?(status) && max_redirects > 0
-          location = js.get("headers").call("get", "location")
-          unless location.null?
-            if count >= max_redirects
-              raise HTTP::Client::TooManyRedirects.new(status, headers, req.url, max_redirects)
-            end
-            req = req.redirected(status, location.as_string)
-            # (A 307 or 308 keeps the method and the body: what was sent
-            # once can be again, but the check stays where the rule is.)
-            refusal = unsendable(req)
-            raise HTTP::Client::RedirectError.new("cannot follow the redirect: #{refusal}") if refusal
-            count += 1
-            next
-          end
-        end
-        bytes = read_body(js, max_body_bytes)
-        finished = true
-        return HTTP::Client::Response.new(status, "HTTP/1.1", decoded(headers, js), HTTP::Body.of(bytes), req.url, req)
-      ensure
-        controller.call("abort") unless finished
-      end
-    end
-  end
-
-  # `headers` without the fields that describe the encoded body when the
-  # runtime has decoded it: as workerd's `fetch` does, a body (not a HEAD
-  # or a 304's) whose `Content-Encoding` is exactly `gzip` or `br`, case
-  # included (it leaves `GZIP` encoded), surrounding whitespace aside.
-  private def self.decoded(headers: HTTP::Headers, js: JS::Value) -> HTTP::Headers
-    encoding = headers["content-encoding"]
-    return headers if encoding.nil?
-    return headers unless ["gzip", "br"].include?(encoding.strip)
-    body = js.get("body")
-    return headers if body.null? || body.undefined?
-    headers.delete("content-encoding").delete("content-length")
-  end
-
-  # One request through the runtime's `fetch`, to its response's headers,
-  # with the `AbortController` that ends it (the body unread); aborted if
-  # this is cancelled before they come.
-  private def self.round_trip(req: HTTP::Client::Request) -> [JS::Value, JS::Value]
-    controller = JS.global.get("AbortController").construct
-    headers = JS.global.get("Headers").construct
-    begin
-      req.headers.entries.each { |f| headers.call("append", f.name, f.value) }
-    rescue JS::Error => e
-      # (workerd takes any value of [HTTP::Headers], as UTF-8; Node's
-      # `Headers` refuses one past Latin-1.)
-      raise ArgumentError.new("the runtime refuses a request header: #{e.message}")
-    end
-    unless req.headers.key?("user-agent")
-      headers.call("append", "user-agent", HTTP::Client::USER_AGENT)
-    end
-    init = JS.object({"method" => req.method, "headers" => headers, "redirect" => "manual",
-                      "signal" => controller.get("signal")})
-    case req.body
-    in HTTP::Content::Empty
-      nil
-    in HTTP::Content::Text(text:)
-      init.set("body", text.to_bytes)
-    in HTTP::Content::Binary(bytes:)
-      init.set("body", bytes)
-    in HTTP::Content::Stream
-      # (HTTP::Client::Request.new takes no Stream from this method's
-      # arguments: it cannot come here.)
-      raise ArgumentError.new("a streamed request body")
-    end
-    done = false
-    begin
-      promise = begin
-        JS.global.call("fetch", req.url.to_s, init)
-      rescue JS::Error => e
-        raise ArgumentError.new("the runtime refuses the request: #{e.message}")
-      end
-      res = begin
-        promise.await
-      rescue JS::Error => e
-        raise failure(e)
-      end
-      done = true
-      [res, controller]
-    ensure
-      controller.call("abort") unless done
-    end
-  end
-
-  # The error for what the runtime's `fetch` rejected with, as workerd
-  # rejects: a `TypeError` for a request it refuses (a method token it
-  # does not know, a header name), an `Error` for the connection
-  # ("Network connection lost.", a host that does not resolve).
-  private def self.failure(e: JS::Error) -> Exception
-    if e.js_name == "TypeError"
-      ArgumentError.new("the runtime refuses the request: #{e.message}")
-    else
-      HTTP::Client::ConnectError.new("the subrequest failed: #{e.message}")
-    end
-  end
-
-  # The response's body, read whole: [HTTP::Client::ResponseTooLarge] past
-  # `max` (the caller aborts the request).
-  private def self.read_body(js: JS::Value, max: Int) -> Bytes
-    stream = js.get("body")
-    return Bytes.new if stream.null? || stream.undefined?
-    reader = stream.call("getReader")
-    out = Bytes::Builder.new
-    loop do
-      chunk = begin
-        reader.call("read").await
-      rescue JS::Error => e
-        raise HTTP::Client::ConnectError.new("the response's body failed: #{e.message}")
-      end
-      break if chunk.get("done").as_bool
-      value = chunk.get("value")
-      # (The length first: a chunk past the limit is not copied in.)
-      if out.size + value.get("byteLength").as_int > max
-        raise HTTP::Client::ResponseTooLarge.new("the response's body is over #{max} bytes")
-      end
-      out << value.as_bytes
-    end
-    out.to_bytes
-  end
-
-  # A JS `Headers` of a response as [HTTP::Headers] (`Set-Cookie` kept
-  # one field each, as JS iterates it); a field [HTTP::Headers] refuses
-  # (a control character) is [HTTP::Client::ProtocolError].
-  private def self.response_headers_of(js: JS::Value) -> HTTP::Headers
-    pairs = JS.global.get("Array").call("from", js)
-    headers = HTTP::Headers.empty
-    n = pairs.get("length").as_int
-    i = 0
-    while i < n
-      pair = pairs[i]
-      headers = begin
-        headers.add(pair[0].as_string, pair[1].as_string)
-      rescue ArgumentError => e
-        raise HTTP::Client::ProtocolError.new("a response header the client refuses: #{e.message}")
-      end
-      i += 1
-    end
-    headers
   end
 end

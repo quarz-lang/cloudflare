@@ -13,7 +13,9 @@ Code, comments, commit messages and the docs are in English.
   provides `Cloudflare::Workers` (`serve`, `fetch`, `env`, `var`,
   `wait_until`) and typed bindings (`Cloudflare::KV` from `Workers.kv`;
   the others are to come, #6). Its design and decisions are in
-  quarz-lang/quarz#1681 (section 4).
+  quarz-lang/quarz#1681 (section 4). `FetchTransport` is the runtime's
+  `fetch` as an `HTTP::Transport`, which `serve` installs for
+  `HTTP::Client` (quarz-lang/quarz#1787).
 
 ## Before committing
 

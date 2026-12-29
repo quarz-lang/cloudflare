@@ -52,6 +52,47 @@ rescue Cloudflare::Workers::Error => e
   e.class.name
 end
 
+# A client made before Cloudflare::Workers.serve, as a library's would be.
+EARLY = HTTP::Client.new(read_timeout: 50.ms)
+
+# A response whose body is not read.
+def dropped -> Int
+  res = HTTP.get("https://upstream.test/big")
+  res.status
+end
+
+# HTTP::Client on Workers, over the runtime's `fetch`.
+def client(name: String) -> String
+  up = "https://upstream.test"
+  case name
+  when "get" then HTTP.get("#{up}/ok").body.read
+  when "early" then EARLY.get("#{up}/ok").body.read
+  when "pieces"
+    parts: Array[String] = []
+    HTTP.get("#{up}/pieces").body.each_chunk { |b| parts = parts.push(b.decode) }
+    parts.inspect
+  when "dropped" then dropped.to_s
+  when "closed"
+    res = HTTP.get("#{up}/big")
+    res.close
+    res.status.to_s
+  when "moved-body" then HTTP.get("#{up}/moved-body").body.read
+  when "post"
+    # (The framing is the transport's, whatever the request says.)
+    HTTP.post("#{up}/echo", "data", headers: {"Content-Length" => "2", "X-H" => "h"}).body.read
+  when "stream"
+    HTTP::Client.default.request(HTTP::Client::Request.stream("POST", "#{up}/echo") { |w| w.write("x") }).body.read
+  when "filtered" then HTTP::Client.new(allow_address: HTTP::Client.public_only).get("#{up}/ok").body.read
+  when "read-timeout" then EARLY.get("#{up}/slow-body").body.read
+  when "own"
+    # (Cloudflare::Workers.serve installed the program's.)
+    HTTP::Transport.installed.nil?.to_s
+  else "no case"
+  end
+rescue => e
+  "#{e.class.name}: #{e.message}"
+end
+
 LOCAL = Task::Local[String?].new(nil)
 
 app = HTTP.handler do |req|
@@ -71,6 +112,9 @@ app = HTTP.handler do |req|
       end
     end
     HTTP::Server::Response.text("queued")
+  when "/client/get", "/client/early", "/client/pieces", "/client/dropped", "/client/closed", "/client/moved-body",
+       "/client/post", "/client/stream", "/client/filtered", "/client/read-timeout", "/client/own"
+    HTTP::Server::Response.text(client(req.path.split("/")[2]))
   when "/sub"
     HTTP::Server::Response.text(subrequest(req.query_params))
   when "/echo"
