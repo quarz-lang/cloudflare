@@ -1,0 +1,90 @@
+require "test"
+
+# What of D1 runs on the host: the rows' readers, and what is refused
+# before the runtime is asked. The rest is test/bindings/run.sh's.
+class D1Test < Test::Case
+  DB = Cloudflare::Workers.d1("DB")
+  SAFE = 9_007_199_254_740_991
+  LEAST = -9_223_372_036_854_775_807 - 1
+
+  def row -> Cloudflare::D1::Row
+    Cloudflare::D1::Row.new(["i", "f", "s", "b", "n", "i"], [7, 2.5, "é", b"\xff\x00", nil, 8])
+  end
+
+  def one(value: Cloudflare::D1::Row::Cell) -> Cloudflare::D1::Row = Cloudflare::D1::Row.new(["x"], [value])
+
+  def refused(message: Regexp, &: () -> Void)
+    e = assert_raise(Cloudflare::D1::Error) { yield }
+    assert_match(message, e.message)
+  end
+
+  def test_outside_an_event
+    assert_equal "DB", DB.name
+    [-> { DB.query("SELECT 1"); nil }, -> { DB.exec("SELECT 1"); nil }, -> { DB.batch([]); nil }].each do |f|
+      e = assert_raise(Cloudflare::Workers::Error) { f.call }
+      assert_match(/outside an event/, e.message)
+    end
+  end
+
+  def test_columns
+    assert_equal ["i", "f", "s", "b", "n", "i"], row.columns
+    assert_equal 6, row.size
+    assert_equal [7, 7, 8], [row.int("i"), row.int(0), row.int(5)]
+    ["I", ""].each { |c| assert_raise(IndexError) { row.int?(c); nil } }
+    [-1, 6].each { |c| assert_raise(IndexError) { row.int?(c); nil } }
+  end
+
+  def test_values
+    assert_equal [7.0, 2.5], [row.float("i"), row.float("f")]
+    assert_equal "é", row.string("s")
+    assert_equal b"\xff\x00", row.bytes("b")
+    assert_equal [true, false], [one(1).bool("x"), one(0).bool("x")]
+  end
+
+  def test_null
+    r = row
+    assert_nil r.int?("n")
+    assert_nil r.float?("n")
+    assert_nil r.string?("n")
+    assert_nil r.bool?("n")
+    assert_nil r.bytes?("n")
+    [-> { r.int("n"); nil }, -> { r.float("n"); nil }, -> { r.string("n"); nil }, -> { r.bool("n"); nil },
+     -> { r.bytes("n"); nil }].each do |f|
+      e = assert_raise(Cloudflare::D1::NullError) { f.call }
+      assert_equal "column \"n\" is NULL", e.message
+    end
+  end
+
+  def test_values_of_another_kind
+    refused(/not an integer: it is the number 2.5/) { row.int("f") }
+    refused(/not an integer: it is text/) { row.int("s") }
+    refused(/not a number: it is a BLOB/) { row.float("b") }
+    refused(/not text: it is the number 7/) { row.string("i") }
+    refused(/not a BLOB: it is text/) { row.bytes("s") }
+    refused(/not 0 or 1: it is the number 7/) { row.bool("i") }
+    refused(/not 0 or 1: it is text/) { row.bool("s") }
+  end
+
+  def test_integers_js_may_have_rounded
+    assert_equal [SAFE, -SAFE], [one(SAFE).int("x"), one(-SAFE).int("x")]
+    [SAFE + 1, -SAFE - 1, LEAST].each { |i| refused(/2\^53/) { one(i).int("x") } }
+    refused(/not an integer/) { one(1e300).int("x") }
+    assert_equal 9.007199254740992e15, one(SAFE + 1).float("x")
+  end
+
+  def test_a_large_last_row_id
+    assert_equal [SAFE, 0], [Cloudflare::D1::Result.new(1, SAFE.to_f), Cloudflare::D1::Result.new(1, 0.0)].map(&:last_row_id)
+    past = Cloudflare::D1::Result.new(1, (SAFE + 1).to_f)
+    assert_equal 1, past.changes
+    refused(/2\^53/) { past.last_row_id }
+  end
+
+  def test_parameters_js_would_change
+    [1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0].each do |f|
+      e = assert_raise(ArgumentError) { DB.query("SELECT ?, ?", [1, f]); nil }
+      assert_match(/\Aparameter 2 /, e.message)
+    end
+    [SAFE + 1, -SAFE - 1, LEAST].each { |i| assert_raise(ArgumentError) { DB.exec("SELECT ?", [i]); nil } }
+    assert_raise(ArgumentError) { DB.batch([Cloudflare::D1::Statement.new("SELECT ?", [SAFE + 1])]); nil }
+  end
+end

@@ -1,0 +1,345 @@
+require "js"
+require "json"
+
+# A D1 database, from [Workers.d1]:
+#
+# ```quarz no_run
+# DB = Cloudflare::Workers.d1("DB")
+#
+# app = HTTP.handler do |req|
+#   DB.exec("INSERT INTO visits (path, at) VALUES (?, ?)", [req.path, Time.now.to_i])
+#   rows = DB.query("SELECT path, count(*) AS n FROM visits GROUP BY path")
+#   HTTP::Server::Response.text(rows.map { |r| "#{r.string("path")} #{r.int("n")}" }.join("\n"))
+# end
+# Cloudflare::Workers.serve(app)
+# ```
+#
+# It holds the binding's name only and looks it up in the event being
+# served at each call, so it can sit in a constant and be shared by
+# tasks. A call outside an event, one whose binding is missing and one
+# whose binding is not a D1 database raise [Workers::Error].
+#
+# What D1 refuses or fails at (a syntax error, a constraint, too few
+# parameters, `BEGIN`: [#batch] is its transaction) raises [D1::Error]
+# with the runtime's message.
+#
+# Values go through JS, which has one kind of number:
+# - **An Int parameter is bound as a REAL.** A column of an
+#   integer or numeric type (INTEGER, NUMERIC, BOOLEAN, DATETIME) makes
+#   it an integer again. In a TEXT column, or compared with one, 7 is the
+#   text `7.0`: give a String there. In an expression `SELECT ? / 2` with
+#   5 gives 2.5, and a column without a type keeps 5.0: write
+#   `CAST(? AS INTEGER)`. A Bool is bound as 1 or 0 in the same way.
+# - An integer past 2^53 - 1 either way comes rounded, so [Row#int] raises
+#   for it: select it as `CAST(id AS TEXT)`.
+# - An infinite REAL comes as NULL, and `-0.0` as 0.
+# - TEXT that is not UTF-8 comes with U+FFFD for what is not.
+#
+# Give one statement in a text: of several, only the last one's rows
+# come, and only the last may have parameters. [#batch] takes several.
+#
+# A call that is cancelled, or runs out of a [Task.timeout], stops
+# waiting only: what it wrote may be there afterwards.
+class D1
+  include Shareable
+
+  @name: String
+
+  # A call D1 refused or failed at, with its message and the [JS::Error]
+  # as the cause; or a value that a [Row] cannot give as asked.
+  class Error < Workers::Error
+  end
+
+  # A NULL read without the `?` form.
+  class NullError < Error
+  end
+
+  # A value a parameter may have: `nil` is NULL, `Bytes` a BLOB.
+  type Param = Nil | Bool | Int | Float | String | Bytes
+
+  # A statement with its parameters, for [D1#batch].
+  data Statement(
+    # One SQL statement.
+    sql: String,
+    # The values of its `?`, in order.
+    params: Array[Param] = []
+  )
+  end
+
+  # What a statement did ([D1#exec], [D1#batch]).
+  class Result
+    include Shareable
+
+    @changes: Int
+    @last_row_id: Float
+
+    # :nodoc:
+    def initialize(@changes: Int, @last_row_id: Float); end
+
+    # The number of rows it inserted, updated or deleted, those of
+    # triggers and cascades included.
+    def changes -> Int = @changes
+
+    # The rowid of the database's last inserted row, by this statement or
+    # one before it. [D1::Error] past 2^53 - 1 either way, where JS may
+    # have rounded it.
+    def last_row_id -> Int
+      raise Error.new("last_row_id is past 2^53 - 1, where JS rounds") if @last_row_id.abs > MAX_SAFE.to_f
+      @last_row_id.to_i
+    end
+  end
+
+  # A row of [D1#query]'s, read by column: its index from 0, or its name
+  # (the first column of that name).
+  #
+  # Each reader raises [D1::NullError] on NULL; its `?` form gives nil
+  # instead. A column the row does not have raises [IndexError], and a
+  # value of another kind [D1::Error].
+  class Row
+    include Shareable
+
+    # :nodoc:
+    type Cell = Nil | Int | Integer | Float | String | Bytes
+
+    @columns: Array[String]
+    @values: Array[Cell]
+
+    # :nodoc:
+    def initialize(@columns: Array[String], @values: Array[Cell]); end
+
+    # The columns' names.
+    def columns -> Array[String] = @columns
+
+    # The number of columns.
+    def size -> Int = @values.size
+
+    # The column's value as an Int. [D1::Error] past 2^53 - 1 either way,
+    # where JS may have rounded it.
+    def int(column: Int | String) -> Int = int?(column) || null(column)
+
+    # As [#int], nil for NULL.
+    def int?(column: Int | String) -> Int?
+      case value = cell(column)
+      in nil then nil
+      in Int => i
+        i > MAX_SAFE || i < -MAX_SAFE ? rounded(column) : i
+      in Integer then rounded(column)
+      in Float | String | Bytes then mismatch(column, value, "an integer")
+      end
+    end
+
+    # The column's value, an integer or a REAL, as a Float.
+    def float(column: Int | String) -> Float = float?(column) || null(column)
+
+    # As [#float], nil for NULL.
+    def float?(column: Int | String) -> Float?
+      case value = cell(column)
+      in nil then nil
+      in Int => i then i.to_f
+      in Integer => i then i.to_f
+      in Float => f then f
+      in String | Bytes then mismatch(column, value, "a number")
+      end
+    end
+
+    # The column's value, a TEXT.
+    def string(column: Int | String) -> String = string?(column) || null(column)
+
+    # As [#string], nil for NULL.
+    def string?(column: Int | String) -> String?
+      case value = cell(column)
+      in nil then nil
+      in String => s then s
+      in Int | Integer | Float | Bytes then mismatch(column, value, "text")
+      end
+    end
+
+    # The column's value as a Bool, which SQLite keeps as 0 or 1: another
+    # number raises.
+    def bool(column: Int | String) -> Bool
+      value = bool?(column)
+      value.nil? ? null(column) : value
+    end
+
+    # As [#bool], nil for NULL.
+    def bool?(column: Int | String) -> Bool?
+      case value = cell(column)
+      in nil then nil
+      in 0 then false
+      in 1 then true
+      in Int | Integer | Float | String | Bytes then mismatch(column, value, "0 or 1")
+      end
+    end
+
+    # The column's value, a BLOB.
+    def bytes(column: Int | String) -> Bytes = bytes?(column) || null(column)
+
+    # As [#bytes], nil for NULL.
+    def bytes?(column: Int | String) -> Bytes?
+      case value = cell(column)
+      in nil then nil
+      in Bytes => b then b
+      in Int | Integer | Float | String then mismatch(column, value, "a BLOB")
+      end
+    end
+
+    private def cell(column: Int | String) -> Cell
+      case column
+      in Int => i
+        raise IndexError.new("no column #{i}: the row has #{@values.size}") unless i >= 0 && i < @values.size
+        @values[i]
+      in String => name
+        @values[@columns.index { |c| c == name } || raise(IndexError.new("no column #{name.inspect}"))]
+      end
+    end
+
+    private def null(column: Int | String) -> Nothing
+      raise NullError.new("column #{column.inspect} is NULL")
+    end
+
+    private def rounded(column: Int | String) -> Nothing
+      raise Error.new("column #{column.inspect} is past 2^53 - 1, where JS rounds: select CAST(... AS TEXT)")
+    end
+
+    private def mismatch(column: Int | String, value: Cell, wanted: String) -> Nothing
+      kind = case value
+             in nil then "NULL"
+             in Int | Integer | Float => n then "the number #{n}"
+             in String then "text"
+             in Bytes then "a BLOB"
+             end
+      raise Error.new("column #{column.inspect} is not #{wanted}: it is #{kind}")
+    end
+  end
+
+  # :nodoc:
+  # ([Workers.d1] makes one.)
+  def initialize(@name: String); end
+
+  # The binding's name.
+  def name -> String = @name
+
+  # Runs `sql`, `params` the values of its `?` in order, and gives its
+  # rows: a `SELECT`'s, or those of a `RETURNING`. They are held in memory
+  # together.
+  #
+  # ```quarz no_run
+  # user = Cloudflare::Workers.d1("DB").query("SELECT name FROM users WHERE id = ?", [7]).first?
+  # user&.string("name")
+  # ```
+  #
+  # Raises [ArgumentError] for a parameter JS would change: a Float that
+  # is infinite or not a number, which would become NULL, and an Int past
+  # 2^53 - 1 either way (give it as a String to an INTEGER column).
+  def query(sql: String, params: Array[Param] = []) -> Array[Row]
+    D1.check(params)
+    db = binding
+    found = calling { prepared(db, sql, params).call("raw", JS.object({"columnNames" => true})).await }
+    # (Through one JSON text: a call into JS for each value is slow.)
+    rows = JSON.parse(JS.stringify(found)).as_a
+    return [] if rows.empty?
+    columns = rows[0].as_a.map(&:as_s)
+    rows.drop(1).map { |row| Row.new(columns, row.as_a.map { |v| D1.cell(v) }) }
+  end
+
+  # Runs `sql` as [#query] does, and says what it changed. (Rows it gives
+  # are dropped.)
+  def exec(sql: String, params: Array[Param] = []) -> Result
+    D1.check(params)
+    db = binding
+    result_of(calling { prepared(db, sql, params).call("run").await })
+  end
+
+  # Runs the statements in order as one transaction: when one fails, none
+  # has changed anything, and it raises [D1::Error]. An empty array does
+  # nothing.
+  #
+  # ```quarz no_run
+  # Cloudflare::Workers.d1("DB").batch([
+  #   Cloudflare::D1::Statement.new("UPDATE accounts SET n = n - ? WHERE id = ?", [5, 1]),
+  #   Cloudflare::D1::Statement.new("UPDATE accounts SET n = n + ? WHERE id = ?", [5, 2]),
+  # ])
+  # ```
+  #
+  # It gives what each changed, and no rows: where two columns have one
+  # name, D1 gives only one of them for a batch.
+  #
+  # A statement that is empty or only a `--` comment is left out by D1, so
+  # that the others' results cannot be told apart: [D1::Error] then too,
+  # but **the batch has taken effect**, as the message says.
+  #
+  # Raises [ArgumentError] as [#query] does.
+  def batch(statements: Array[Statement]) -> Array[Result]
+    statements.each { |s| D1.check(s.params) }
+    db = binding
+    return [] if statements.empty?
+    found = calling { db.call("batch", JS.array(statements.map { |s| prepared(db, s.sql, s.params) })).await }
+    size = found.get("length").as_int
+    unless size == statements.size
+      raise Error.new("D1 #{@name}: the batch took effect, but gave #{size} results for #{statements.size} statements " \
+        "(is one empty, or only a comment?)")
+    end
+    (0...size).map { |i| result_of(found[i]) }
+  end
+
+  # :nodoc:
+  # 2^53 - 1: the integers JS keeps apart from their neighbours.
+  MAX_SAFE = 9_007_199_254_740_991
+
+  # :nodoc:
+  # Raises for a parameter JS would change.
+  def self.check(params: Array[Param])
+    params.each_with_index do |param, i|
+      case param
+      in Int => n
+        raise ArgumentError.new("parameter #{i + 1} is past 2^53 - 1: give it as a String") if n > MAX_SAFE || n < -MAX_SAFE
+      in Float => f
+        raise ArgumentError.new("parameter #{i + 1} is #{f}, which D1 takes for NULL") unless f.finite?
+      in nil | Bool | String | Bytes then nil
+      end
+    end
+  end
+
+  # :nodoc:
+  # A value of a row, as the JSON of what D1 gives has it: a BLOB is an
+  # array of its bytes.
+  def self.cell(value: JSON::Value) -> Row::Cell
+    case value
+    in JSON::Value::Null then nil
+    in JSON::Value::Number(value: n) then n
+    in JSON::Value::String(value: s) then s
+    in JSON::Value::Array(items:) then Bytes.build { |b| items.each { |x| b.push(x.as_i) } }
+    in JSON::Value::Bool | JSON::Value::Object then raise Error.new("a value D1 is not known to give")
+    end
+  end
+
+  private def prepared(db: JS::Value, sql: String, params: Array[Param]) -> JS::Value
+    db.call("prepare", sql).call("bind", *params)
+  end
+
+  private def result_of(js: JS::Value) -> Result
+    meta = js.get("meta")
+    Result.new(meta.get("changes").as_int, meta.get("last_row_id").as_float)
+  end
+
+  # The database in the event's `env`. (Known by a method no other binding
+  # has; but a service binding, a `Fetcher`, answers that it has every
+  # method, for its RPC.)
+  private def binding -> JS::Value
+    value = Workers.binding(@name)
+    unless value.typeof == "object" && !value.null? && value.get("prepare").typeof == "function" &&
+           value.get("constructor").get("name").to_s != "Fetcher"
+      raise Workers::Error.new("the binding #{@name} is not a D1 database")
+    end
+    value
+  end
+
+  # Runs the block, what JS throws as [D1::Error].
+  private def calling(&: () -> JS::Value) -> JS::Value
+    begin
+      yield
+    rescue JS::Error => e
+      raise Error.new("D1 #{@name}: #{e.message}")
+    end
+  end
+end

@@ -11,7 +11,8 @@ Code, comments, commit messages and the docs are in English.
   `quarz build --target wasm32-wasip1 --js`: written over the standard
   library's `js` (the bridge to JavaScript) and `http` modules, it
   provides `Cloudflare::Workers` (`serve`, `fetch`, `env`, `var`,
-  `wait_until`) and typed bindings (`Cloudflare::KV` from `Workers.kv`;
+  `wait_until`) and typed bindings (`Cloudflare::KV` from `Workers.kv`,
+  `Cloudflare::D1` from `Workers.d1`;
   the others are to come, #6). Its design and decisions are in
   quarz-lang/quarz#1681 (section 4). `FetchTransport` is the runtime's
   `fetch` as an `HTTP::Transport`, which `serve` installs for
