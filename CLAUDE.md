@@ -12,11 +12,11 @@ Code, comments, commit messages and the docs are in English.
   library's `js` (the bridge to JavaScript) and `http` modules, it
   provides `Cloudflare::Workers` (`serve`, `fetch`, `env`, `var`,
   `wait_until`) and typed bindings (`Cloudflare::KV` from `Workers.kv`,
-  `Cloudflare::D1` from `Workers.d1`, `Cloudflare::R2` from `Workers.r2`;
-  the others are to come, #6). Its design and decisions are in
-  quarz-lang/quarz#1681 (section 4). `FetchTransport` is the runtime's
+  `Cloudflare::D1` from `Workers.d1`, `Cloudflare::R2` from `Workers.r2`,
+  `Cloudflare::Service` from `Workers.service`, #6). Its design and
+  decisions are in quarz-lang/quarz#1681 (section 4). `FetchTransport` is the runtime's
   `fetch` as an `HTTP::Transport`, which `serve` installs for
-  `HTTP::Client` (quarz-lang/quarz#1787).
+  `HTTP::Client` (quarz-lang/quarz#1787), or a service binding's.
   `src/streams.qz` joins JS streams to `HTTP`'s bodies, for `serve` (#7).
 
 ## Before committing
@@ -42,8 +42,8 @@ as CI installs them.
 pool). CI runs it too, on the workerd ci.yml pins; the pin and the
 compatibility date in `test/workerd/config.capnp` move together.
 `test/bindings/run.sh` runs the program of `test/bindings/` on miniflare,
-whose simulators stand for KV, D1 and R2: `npm ci --ignore-scripts` in
-`test/bindings` first. Its lock file's workerd is the one ci.yml pins,
+whose simulators stand for KV, D1, R2 and another Worker:
+`npm ci --ignore-scripts` in `test/bindings` first. Its lock file's workerd is the one ci.yml pins,
 and moves with it, as does the compatibility date in its `run.mjs`.
 
 ## What to load, and when

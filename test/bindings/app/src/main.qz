@@ -7,6 +7,8 @@ require "json"
 KV = Cloudflare::Workers.kv("KV")
 DB = Cloudflare::Workers.d1("DB")
 FILES = Cloudflare::Workers.r2("FILES")
+UP = Cloudflare::Workers.service("UP")
+UP_CLIENT = HTTP::Client.new(transport: UP.transport)
 
 def line(name: String, &: () -> String) -> String
   got = begin
@@ -214,6 +216,59 @@ def r2_refusals -> String
     line("__proto__") { kept(FILES.put("a", "", metadata: {"__proto__" => "x"})) }
 end
 
+def answer(r: HTTP::Client::Response) -> String = "#{r.status} #{r.url} #{r.body.read.inspect}"
+
+# (The class only: the messages are std's.)
+def refused(name: String, &: () -> HTTP::Client::Response) -> String
+  line(name) {
+    begin
+      answer(yield)
+    rescue ArgumentError, HTTP::Client::Error => e
+      e.class.name
+    end
+  }
+end
+
+def service -> String
+  line("echo") { answer(UP.fetch("http://users:8080/echo?a=b%20c", method: "POST", headers: {"X-A" => "1"}, body: "h\u00e9")) } +
+    line("bytes, any host") { answer(UP.fetch("https://nowhere.invalid/echo", method: "PUT", body: b"ab")) } +
+    line("status") { answer(UP.fetch("http://up/teapot")) } +
+    line("gzip") { r = UP.fetch("http://up/gzip"); "#{answer(r)} #{r.headers["content-encoding"].inspect}" } +
+    line("cookies") { r = UP.fetch("http://up/cookies"); "#{r.status} #{r.headers.entries.map { |f| f.value }.inspect}" } +
+    line("redirect") { answer(UP.fetch("http://up/redirect")) } +
+    line("... not followed") { UP.fetch("http://up/redirect", max_redirects: 0).status.inspect } +
+    refused("max_body_bytes") { UP.fetch("http://up/large", max_body_bytes: 1000) } +
+    refused("timeout") { UP.fetch("http://up/wait", timeout: 100.milliseconds) } +
+    line("a client") { answer(UP_CLIENT.get("http://up/echo")) } +
+    line("... a body as it comes") {
+      n = 0
+      UP_CLIENT.get("http://up/large").body.each_chunk { |b| n += b.size }
+      n.inspect
+    } +
+    line("several tasks") {
+      got = Task.scope { |s| (1..20).map { |i| s.spawn { UP.fetch("http://up/echo", method: "POST", body: "#{i}").body.read } }.map(&:await) }
+      (got == (1..20).map { |i| "POST http://up/echo null #{i}" }).inspect
+    }
+end
+
+def service_errors -> String
+  line("raised") { answer(UP.fetch("http://up/throw")) } +
+    line("a TypeError") { answer(UP.fetch("http://up/throw-type")) } +
+    line("text") { answer(UP.fetch("http://up/throw-text")) } +
+    line("while the body is read") { answer(UP.fetch("http://up/cut")) } +
+    line("a client") { answer(UP_CLIENT.get("http://up/throw")) } +
+    line("... its body") { answer(UP_CLIENT.get("http://up/cut")) } +
+    refused("a refused method") { UP.fetch("http://up/echo", method: "TRACK") } +
+    refused("a method the runtime refuses") { UP.fetch("http://up/echo", method: "FOO") } +
+    refused("no connection") { Cloudflare::Workers.service("EXT").fetch("http://up/") } +
+    refused("another scheme") { UP.fetch("ftp://up/echo") } +
+    line("missing binding") { answer(Cloudflare::Workers.service("NOPE").fetch("http://up/")) } +
+    line("a KV namespace") { answer(Cloudflare::Workers.service("KV").fetch("http://up/")) } +
+    line("a D1 database") { answer(Cloudflare::Workers.service("DB").fetch("http://up/")) } +
+    line("an R2 bucket") { answer(Cloudflare::Workers.service("FILES").fetch("http://up/")) } +
+    line("a variable") { answer(Cloudflare::Workers.service("GREETING").fetch("http://up/")) }
+end
+
 def statement(sql: String, params: Array[Cloudflare::D1::Param] = []) -> Cloudflare::D1::Statement
   Cloudflare::D1::Statement.new(sql, params)
 end
@@ -300,6 +355,8 @@ app = HTTP.handler do |req|
          when "/r2-objects" then r2_objects
          when "/r2-lists" then r2_lists
          when "/r2-refusals" then r2_refusals
+         when "/service" then service
+         when "/service-errors" then service_errors
          when "/refusals" then refusals
          else "no route\n"
          end

@@ -25,12 +25,13 @@ const mf = new Miniflare(convertV4MiniflareOptions({
       kvNamespaces: ["KV"],
       d1Databases: ["DB"],
       r2Buckets: ["FILES"],
-      serviceBindings: { UP: "up" },
+      // (EXT: a service nothing listens for.)
+      serviceBindings: { UP: "up", EXT: { external: { address: "127.0.0.1:1", http: {} } } },
     },
     {
       name: "up",
       modules: true,
-      script: 'export default { fetch() { return new Response("up"); } };',
+      script: readFileSync(new URL("up.js", import.meta.url), "utf8"),
       compatibilityDate,
     },
   ],
@@ -40,7 +41,7 @@ try {
   const kv = await mf.getKVNamespace("KV", "main");
   await kv.put("raw", "v", { metadata: { n: 9007199254740992 } });
   await kv.put("raw/z", "v", { metadata: 1 });
-  for (const route of ["/vars", "/values", "/lists", "/refusals", "/d1-rows", "/d1-changes", "/d1-refusals", "/r2-objects", "/r2-lists", "/r2-refusals"]) {
+  for (const route of ["/vars", "/values", "/lists", "/refusals", "/d1-rows", "/d1-changes", "/d1-refusals", "/r2-objects", "/r2-lists", "/r2-refusals", "/service", "/service-errors"]) {
     const res = await mf.dispatchFetch(`http://app.test${route}`);
     console.log(`${route} ${res.status}`);
     process.stdout.write(await res.text());
