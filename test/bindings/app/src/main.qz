@@ -6,6 +6,7 @@ require "json"
 
 KV = Cloudflare::Workers.kv("KV")
 DB = Cloudflare::Workers.d1("DB")
+FILES = Cloudflare::Workers.r2("FILES")
 
 def line(name: String, &: () -> String) -> String
   got = begin
@@ -87,6 +88,130 @@ def refusals -> String
     line("no binding") { Cloudflare::Workers.kv("NOPE").get("a").inspect } +
     line("a variable") { Cloudflare::Workers.kv("GREETING").get("a").inspect } +
     line("another kind") { Cloudflare::Workers.kv("UP").get("a").inspect }
+end
+
+def kept(i: Cloudflare::R2::Info?) -> String
+  return "nil" if i.nil?
+  expiry = i.cache_expiry
+  texts = [i.content_type, i.content_language, i.content_disposition, i.content_encoding, i.cache_control]
+  "#{i.key.inspect} #{i.size} #{texts.inspect} #{expiry ? (expiry.to_f * 1000.0).round : "nil"} #{i.metadata.inspect}"
+end
+
+def part(range: Range[Int]) -> String
+  o = FILES.get("a", range: range)
+  o ? "#{o.info.size} #{o.text.inspect}" : "nil"
+end
+
+def r2_objects -> String
+  line("missing") { [FILES.get("none"), FILES.get("none", range: 9..)].inspect + " " + kept(FILES.head("none")) } +
+    line("put") {
+      kept(FILES.put("a", "hello", content_type: "text/plain", content_language: "en", content_disposition: "inline",
+                     content_encoding: "identity", cache_control: "no-store",
+                     cache_expiry: Time.at(1_900_000_000) + 123.milliseconds, metadata: {"K" => "\u00e9", "k" => "", "1" => "one"}))
+    } +
+    line("head") { kept(FILES.head("a")) } +
+    line("get") { (o = FILES.get("a")) ? "#{kept(o.info)} #{o.text}" : "nil" } +
+    line("one upload") {
+      a = FILES.head("a")
+      b = FILES.get("a")
+      a && b ? (a.version == b.info.version && a.etag == b.info.etag && a.http_etag == "\"#{a.etag}\"" && (Time.now - a.uploaded).to_f.abs < 60.0).inspect : "nil"
+    } +
+    line("ranges") { [part(0..1), part(1...3), part(3..), part(..0), part(-2..), part(3..99), part(-99..)].join(", ") } +
+    line("bytes") {
+      FILES.put("b", b"\x00\xff")
+      (o = FILES.get("b")) ? o.bytes.inspect : "nil"
+    } +
+    line("not UTF-8") { (o = FILES.get("b")) ? o.text : "nil" } +
+    line("empty") {
+      FILES.put("e", "")
+      (o = FILES.get("e", max_bytes: 0)) ? "#{o.info.size} #{o.text.inspect}" : "nil"
+    } +
+    line("replaced, its metadata too") { FILES.put("a", "hello"); kept(FILES.head("a")) } +
+    line("max_bytes") { (o = FILES.get("a", max_bytes: 5)) ? o.text : "nil" } +
+    line("... over") { FILES.get("a", max_bytes: 4).inspect } +
+    line("... of a range") { (o = FILES.get("a", range: 0..3, max_bytes: 4)) ? o.text : "nil" } +
+    line("... over in a range") { FILES.get("a", range: 1.., max_bytes: 3).inspect } +
+    line("odd keys") {
+      ["/", "..", "a//b", "a b?c#d%20", "\u65e5", "x\ny", "\0z"].map { |k|
+        FILES.put(k, k)
+        (o = FILES.get(k)) ? o.text == k && o.info.key == k : false
+      }.inspect
+    } +
+    line("several tasks") {
+      got = Task.scope { |s| (1..20).map { |i| s.spawn { FILES.put("t/#{i}", "#{i}"); (o = FILES.get("t/#{i}")) ? o.text : "nil" } }.map(&:await) }
+      (got == (1..20).map(&:to_s)).inspect
+    } +
+    line("expiry") {
+      [Time.at(0), Time.at(1_900_000_000) + 1.999.milliseconds].map { |t|
+        at = FILES.put("x", "", cache_expiry: t).cache_expiry
+        kept = (i = FILES.head("x")) ? i.cache_expiry : nil
+        at && kept ? "#{(at.to_f * 1000.0).round} #{(kept.to_f * 1000.0).round}" : "nil"
+      }.join(", ")
+    } +
+    line("names JS objects have") {
+      names = {"constructor" => "a", "toString" => "b", "length" => "c"}
+      FILES.put("x", "", metadata: names)
+      (i = FILES.head("x")) ? (i.metadata == names).inspect : "nil"
+    } +
+    line("delete") { FILES.delete("a"); FILES.delete("a"); kept(FILES.head("a")) }
+end
+
+def listed(p: Cloudflare::R2::Page) -> String
+  "#{p.objects.map(&:key).inspect} #{p.prefixes.inspect}#{p.cursor ? " more" : ""}"
+end
+
+def r2_lists -> String
+  ["l/B", "l/a/1", "l/a/2", "l/b/1", "l/z"].each { |k| FILES.put(k, k, content_type: "t/#{k.size}", metadata: {"k" => k}) }
+  line("prefix") { listed(FILES.list(prefix: "l/")) } +
+    line("none") { listed(FILES.list(prefix: "none/")) } +
+    line("metadata") { FILES.list(prefix: "l/a/").objects.map { |o| kept(o) }.join(", ") } +
+    line("delimiter") { listed(FILES.list(prefix: "l/", delimiter: "/")) } +
+    line("limit") { listed(FILES.list(prefix: "l/", limit: 2)) } +
+    line("delimiter pages") {
+      got: Array[String] = []
+      cursor: String? = nil
+      loop do
+        page = FILES.list(prefix: "l/", delimiter: "/", limit: 1, cursor: cursor)
+        got = got + page.objects.map(&:key) + page.prefixes
+        cursor = page.cursor
+        break if cursor.nil?
+      end
+      got.inspect
+    } +
+    line("pages") {
+      keys: Array[String] = []
+      cursor: String? = nil
+      loop do
+        page = FILES.list(prefix: "l/", limit: 2, cursor: cursor)
+        keys = keys + page.objects.map(&:key)
+        cursor = page.cursor
+        break if cursor.nil?
+      end
+      keys.inspect
+    } +
+    line("order") {
+      ["o/\u{1f600}", "o/\uffee", "o/a", "o/B"].each { |k| FILES.put(k, "") }
+      listed(FILES.list(prefix: "o/"))
+    }
+end
+
+def r2_refusals -> String
+  FILES.put("a", "hello")
+  FILES.put("e", "")
+  line("missing binding") { Cloudflare::Workers.r2("NOPE").head("a").inspect } +
+    line("a D1 database") { Cloudflare::Workers.r2("DB").head("a").inspect } +
+    line("a KV namespace") { Cloudflare::Workers.r2("KV").head("a").inspect } +
+    line("a variable") { Cloudflare::Workers.r2("GREETING").head("a").inspect } +
+    line("a service") { Cloudflare::Workers.r2("UP").head("a").inspect } +
+    line("R2 as KV") { Cloudflare::Workers.kv("FILES").get("a").inspect } +
+    line("R2 as D1") { Cloudflare::Workers.d1("FILES").query("SELECT 1").inspect } +
+    line("a long key") { kept(FILES.put("k" * 1025, "")) } +
+    line("past the end") { part(5..) } +
+    line("... over max_bytes too") { FILES.get("a", range: 9.., max_bytes: 0).inspect } +
+    line("a range of an empty object") { FILES.get("e", range: 0..).inspect } +
+    line("large metadata") { kept(FILES.put("a", "", metadata: {"ab" => "x" * 8192})) } +
+    line("... left the object") { part(0..) } +
+    line("__proto__") { kept(FILES.put("a", "", metadata: {"__proto__" => "x"})) }
 end
 
 def statement(sql: String, params: Array[Cloudflare::D1::Param] = []) -> Cloudflare::D1::Statement
@@ -172,6 +297,9 @@ app = HTTP.handler do |req|
          when "/d1-rows" then d1_rows
          when "/d1-changes" then d1_changes
          when "/d1-refusals" then d1_refusals
+         when "/r2-objects" then r2_objects
+         when "/r2-lists" then r2_lists
+         when "/r2-refusals" then r2_refusals
          when "/refusals" then refusals
          else "no route\n"
          end
