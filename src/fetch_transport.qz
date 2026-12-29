@@ -116,7 +116,7 @@ class FetchTransport
   # :nodoc:
   # The response's body: a JS `ReadableStream`, read as the program asks.
   class Source
-    include HTTP::Transport::Source
+    include HTTP::Body::Source
 
     @stream: JS::Value
     @controller: JS::Value
