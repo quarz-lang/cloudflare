@@ -26,7 +26,8 @@ require "json"
 # ago or more, or none for one just written elsewhere.
 #
 # Metadata goes through JS, which has one kind of number: `1.0` comes back
-# as `1`, and an object's members with integers for names come first.
+# as `1`, `-0.0` as `0`, and an object's members with integers for names
+# come first. A `null` is no metadata.
 class KV
   include Shareable
 
@@ -63,9 +64,10 @@ class KV
     # The metadata as the JSON text JS gives for it, nil for none.
     metadata_text: String?
   )
-    # The metadata it was written with, as [Entry#metadata]: what one key
-    # cannot give does not stop a listing.
-    def metadata -> JSON::Value? = KV.metadata_of(metadata_text)
+    # The metadata it was written with, nil for none. It raises
+    # [KV::Error] as [Entry#metadata] does, when it is read: the listing
+    # gives such a key like any other.
+    def metadata -> JSON::Value? = KV.metadata_of(metadata_text, " of #{name}")
   end
 
   # Keys as [KV#list] gives them.
@@ -133,12 +135,12 @@ class KV
     raise ArgumentError.new("both ttl and expires_at") if ttl && expires_at
     seconds = ttl ? ttl.to_f.to_i : nil
     raise ArgumentError.new("a ttl that is not whole seconds: #{ttl}") if seconds && ttl != seconds.seconds
-    raise ArgumentError.new("metadata with #{UNSAFE}") if metadata && !KV.safe?(metadata)
     text = begin
       metadata ? JSON.generate(metadata) : nil
     rescue JSON::GeneratorError => e
       raise ArgumentError.new("metadata: #{e.message}")
     end
+    raise ArgumentError.new("metadata with #{UNSAFE}") if metadata && !KV.safe?(metadata)
     kv = binding
     options = JS.object({})
     options.set("expirationTtl", seconds) if seconds
@@ -152,8 +154,8 @@ class KV
     calling { binding.call("delete", key).await }
   end
 
-  # The keys that start with `prefix`, at most `limit` of them: the first ones, or those after the page whose
-  # [Page#cursor] is `cursor`.
+  # The keys that start with `prefix`, at most `limit` of them: the
+  # first ones, or those after the page whose [Page#cursor] is `cursor`.
   #
   # ```quarz no_run
   # kv = Cloudflare::Workers.kv("KV")
@@ -201,15 +203,15 @@ class KV
 
   # :nodoc:
   # The metadata `text` holds, nil for none.
-  def self.metadata_of(text: String?) -> JSON::Value?
+  def self.metadata_of(text: String?, whose: String = "") -> JSON::Value?
     return nil if text.nil?
-    raise Error.new("metadata with text that is not valid Unicode") if text.match?(LONE_SURROGATE)
+    raise Error.new("metadata#{whose} with text that is not valid Unicode") if text.match?(LONE_SURROGATE)
     value = begin
       JSON.parse(text)
     rescue JSON::ParseError => e
-      raise Error.new("metadata: #{e.message}")
+      raise Error.new("metadata#{whose}: #{e.message}")
     end
-    raise Error.new("metadata with #{UNSAFE}") unless safe?(value)
+    raise Error.new("metadata#{whose} with #{UNSAFE}") unless safe?(value)
     value
   end
 

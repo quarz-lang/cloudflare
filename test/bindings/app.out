@@ -30,8 +30,8 @@ first: ["l/0", "l/1 {\"i\":1}"] more
 next: ["l/2"] last
 none: [] last
 past an odd one: ["{\"n\":9007199254740992}", "\"\\ud800\"", "1"]
-a number: Cloudflare::KV::Error: metadata with a number past 2^53 - 1 (JS may round it: keep it as a string)
-a surrogate: Cloudflare::KV::Error: metadata with text that is not valid Unicode
+a number: Cloudflare::KV::Error: metadata of raw with a number past 2^53 - 1 (JS may round it: keep it as a string)
+a surrogate: Cloudflare::KV::Error: metadata of raw/surrogate with text that is not valid Unicode
 the next: 1
 /refusals 200
 short ttl: Cloudflare::KV::Error: KV KV: KV PUT failed: 400 Invalid expiration_ttl of 10. Expiration TTL must be at least 60. (cause JS::Error)

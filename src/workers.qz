@@ -6,7 +6,8 @@ require "js"
 # (quarz#1681): its requests served by an [HTTP::Handler], as
 # [HTTP::Server] serves them ([Workers.serve]), its subrequests sent as
 # [HTTP::Client] sends them ([Workers.fetch]), its bindings
-# ([Workers.var], [Workers.kv], [Workers.env]) and its work after a response ([Workers.wait_until]).
+# ([Workers.var], [Workers.kv], [Workers.env]) and its work after a
+# response ([Workers.wait_until]).
 #
 # ```quarz no_run
 # app = HTTP::Router.build do |r|
