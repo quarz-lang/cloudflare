@@ -10,8 +10,9 @@ Code, comments, commit messages and the docs are in English.
 - The Cloudflare Workers runtime for programs built with
   `quarz build --target wasm32-wasip1 --js`: written over the standard
   library's `js` (the bridge to JavaScript) and `http` modules, it
-  provides `Cloudflare::Workers` (`serve`, `fetch`, `env`, `wait_until`,
-  and later typed bindings). Its design and decisions are in
+  provides `Cloudflare::Workers` (`serve`, `fetch`, `env`, `var`,
+  `wait_until`) and typed bindings (`Cloudflare::KV` from `Workers.kv`;
+  the others are to come, #6). Its design and decisions are in
   quarz-lang/quarz#1681 (section 4).
 
 ## Before committing
@@ -36,6 +37,10 @@ as CI installs them.
 `test/workerd/` on a local workerd (the runtime itself, with the glue's
 pool). CI runs it too, on the workerd ci.yml pins; the pin and the
 compatibility date in `test/workerd/config.capnp` move together.
+`test/bindings/run.sh` runs the program of `test/bindings/` on miniflare,
+whose simulators stand for KV: `npm ci --ignore-scripts` in
+`test/bindings` first. Its lock file's workerd is the one ci.yml pins,
+and moves with it, as does the compatibility date in its `run.mjs`.
 
 ## What to load, and when
 

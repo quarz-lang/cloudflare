@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "What test/bindings/run.sh runs on: miniflare, whose workerd is the one ci.yml pins",
+  "devDependencies": {
+    "miniflare": "5.20261208.1"
+  }
+}
