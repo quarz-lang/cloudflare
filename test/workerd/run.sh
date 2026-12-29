@@ -10,7 +10,8 @@
 #
 # Ports: 18796 and 18797 (PORT and PORT1 override them). It takes about
 # a minute, most of it the build. KEEP=1 keeps the build and workerd's
-# log.
+# log. SLOW=1 adds a response written for 45 s: run it by hand for a
+# change to how bodies are sent.
 set -u
 quarz=$(realpath "$1")
 workerd=$(realpath "$2")
@@ -55,7 +56,7 @@ check() {
     printf 'FAIL %s\n  expected: %s\n  got:      %s\n' "$1" "$2" "$3"
   fi
 }
-get() { curl -s -w ' %{http_code}' --max-time 20 "http://127.0.0.1:$1$2"; }
+get() { curl -s -w ' %{http_code}' --max-time 20 "${@:3}" "http://127.0.0.1:$1$2"; }
 
 # (Each port's readiness probe was its first instance's first request.)
 # (d): an idle instance entered again by each request, its promises
@@ -113,6 +114,32 @@ check "fetch gzip" "200 http://up.test/gzip ce=nil cl=nil gzipped 200" "$(get $p
 check "HTTP::Client" "200 landed ua=$ua 200" "$(get $port /client)"
 check "fetch refused" "ArgumentError: a URL with userinfo (the runtime drops it): http://***@up.test/ | ArgumentError: the runtime refuses the request: Invalid HTTP method string: FOO 200" "$(get $port /fetch-refused)"
 check "fetch connection" "HTTP::Client::ConnectError: the subrequest failed: Network connection lost. 200" "$(get $port1 /fetch-down)"
+# Bodies as they are made (#7). The first byte long before the last.
+times=$(curl -s -o "$out/events" -w '%{http_code} %{time_starttransfer} %{time_total}' --max-time 20 "http://127.0.0.1:$port/events")
+check "a streamed response" "event 0;event 1;event 2; 200" "$(cat "$out/events") ${times%% *}"
+check "... comes as it is written" yes "$(echo "$times" | awk '{ print ($3 - $2 > 0.3) ? "yes" : "no: " $0 }')"
+check "a streamed response that raises is cut" "a 18" "$(curl -s --max-time 20 "http://127.0.0.1:$port/events-raise"; echo " $?")"
+check "... and reported" 1 "$(grep -c 'Cloudflare::Workers (GET /events-raise): ArgumentError: odd' "$out/workerd.log")"
+check "a JS error of the procedure's own is reported too" "a 18 1" "$(curl -s --max-time 20 "http://127.0.0.1:$port/events-js-error"; echo " $? $(grep -c 'GET /events-js-error): JS::Error' "$out/workerd.log")")"
+# (The client leaves once a piece came; the only instance on this port has
+# to serve again.)
+curl -sN --max-time 20 "http://127.0.0.1:$port1/endless" 2> /dev/null | head -c 5 > /dev/null
+for _ in $(seq 100); do
+  grep -q 'endless ended' "$out/workerd.log" && break
+  sleep 0.1
+done
+check "a client that leaves ends the body" 1 "$(grep -c 'endless ended' "$out/workerd.log")"
+check "... and frees the instance" "hello from one 200" "$(get $port1 /env)"
+check "... without a report" 0 "$(grep -c 'Cloudflare::Workers (GET /endless)' "$out/workerd.log")"
+head -c 900000 /dev/zero > "$out/upload"
+check "a request's body in pieces" "900000 bytes in pieces 200" "$(get $port1 /upload --data-binary @"$out/upload")"
+check "a request's body not read" "not read 200" "$(get $port1 /unread --data-binary @"$out/upload")"
+check "... and the instance goes on" "hello from one 200" "$(get $port1 /env)"
+check "a body over the limit" "Payload Too Large 413" "$(cat "$out/upload" "$out/upload" | get $port1 /upload-whole --data-binary @-)"
+if [ -n "${SLOW:-}" ]; then
+  # Past the 35 s the glue gives an event after its response.
+  check "a response written for 45 s" "0;1;2;3;4;5;6;7;8;9; 200" "$(get $port /long --max-time 60)"
+fi
 # (a): no continuation was cancelled for crossing requests.
 check "(a) no cancelled continuation" 0 "$(grep -c 'unlikely to run safely\|different request' "$out/workerd.log")"
 check "no request ended as hung" 0 "$(grep -ci 'hung\|never resolve' "$out/workerd.log")"

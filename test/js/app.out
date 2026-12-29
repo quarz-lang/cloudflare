@@ -105,7 +105,7 @@ GET https://example.com/bad-error-status
   ""
 GET https://example.com/stream
   200
-  "xy"
+  "x" + "y"
 HEAD https://example.com/echo
   200
   content-length: 64
@@ -117,22 +117,61 @@ HEAD https://example.com/no-content-with-length
 HEAD https://example.com/stream
   200
   ""
-on_error: HTTP::BodyWriter::TooLarge: the body is over 256 bytes (/stream-big)
 GET https://example.com/stream-big
-  500
-  ""
+  200
+  "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789" + "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789" + "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
 on_error: HTTP::BodyWriter::TooLarge: the body is over 256 bytes (/text-big)
 GET https://example.com/text-big
   500
   ""
-on_error: Task::Timeout: timed out (/stream-stall)
-GET https://example.com/stream-stall
+GET https://example.com/stream-pause
+  200
+  "a" + "b"
+on_error: Task::Timeout: timed out (/stream)
+GET https://example.com/stream
+  200
+  cut: the body was cut
+GET https://example.com/stream-big
+  200
+  "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789" + left
+GET https://example.com/stream-env
+  200
+  "hello from env"
+on_error: ArgumentError: invalid response header (a control character or a bad name) (/stream-bad-header)
+GET https://example.com/stream-bad-header
   500
   ""
-on_error: ArgumentError: stream broke (/stream-raises)
+POST https://example.com/pieces
+  200
+  content-type: text/plain; charset=utf-8
+  "[\"ab\", \"cde\", \"f\"] size=nil"
+POST https://example.com/pieces
+  200
+  content-type: text/plain; charset=utf-8
+  "[\"four\"] size=4"
+  the request's body was dropped
+POST https://example.com/echo
+  413
+  content-type: text/plain; charset=utf-8
+  "Payload Too Large"
+POST https://example.com/echo
+  400
+  content-type: text/plain; charset=utf-8
+  "the request's body failed: Network connection lost."
+  the request's body was dropped
+POST https://example.com/peek
+  200
+  content-type: text/plain; charset=utf-8
+  "first ab"
+  the request's body was dropped
+POST https://example.com/ignore
+  200
+  content-type: text/plain; charset=utf-8
+  "not read"
 GET https://example.com/stream-raises
-  500
-  ""
+  200
+  "a" + cut: the body was cut
+on_error: ArgumentError: stream broke (/stream-raises)
 HEAD https://example.com/not-modified-bare
   304
   ""

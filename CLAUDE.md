@@ -16,6 +16,7 @@ Code, comments, commit messages and the docs are in English.
   quarz-lang/quarz#1681 (section 4). `FetchTransport` is the runtime's
   `fetch` as an `HTTP::Transport`, which `serve` installs for
   `HTTP::Client` (quarz-lang/quarz#1787).
+  `src/streams.qz` joins JS streams to `HTTP`'s bodies, for `serve` (#7).
 
 ## Before committing
 
