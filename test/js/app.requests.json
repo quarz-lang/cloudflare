@@ -87,5 +87,16 @@
   {"url": "https://example.com/top-level-env"},
   {"url": "https://example.com/env"},
   {"url": "https://example.com/wait-until"},
+  {"url": "https://example.com/client/get"},
+  {"url": "https://example.com/client/early"},
+  {"url": "https://example.com/client/pieces"},
+  {"url": "https://example.com/client/dropped"},
+  {"url": "https://example.com/client/closed"},
+  {"url": "https://example.com/client/moved-body"},
+  {"url": "https://example.com/client/post"},
+  {"url": "https://example.com/client/stream"},
+  {"url": "https://example.com/client/filtered"},
+  {"url": "https://example.com/client/read-timeout"},
+  {"url": "https://example.com/client/own"},
   {"url": "https://example.com/echo"}
 ]

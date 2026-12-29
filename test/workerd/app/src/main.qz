@@ -86,6 +86,11 @@ app = HTTP.handler do |req|
   when "/fetch-refused"
     # Refused by the cog before anything is sent, and by the runtime.
     text("#{fetched("http://user:pw@up.test/")} | #{fetched("http://up.test/", method: "FOO")}")
+  when "/client"
+    # HTTP::Client over the same: a redirect, a body dropped unread, and
+    # a request after it in the same event.
+    unread = HTTP.get("http://up.test/gzip").status
+    text("#{unread} #{HTTP.get("http://up.test/redirect").body.read}")
   when "/fetch-down"
     # A connection the runtime cannot make: the `down` service is a
     # closed port.

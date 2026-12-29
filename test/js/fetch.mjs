@@ -115,6 +115,17 @@ const upstream = async (url, init) => {
   if (path === "/bad-location") return redirect(302, "ftp://elsewhere/");
   if (path === "/backslash") return redirect(302, "https://evil.test\\@upstream.test/ok");
   if (path === "/userinfo") return redirect(302, "https://user:pw@upstream.test/ok");
+  if (path === "/moved-body") return new Response("moved", { status: 302, headers: { location: "/ok" } });
+  if (path === "/pieces") {
+    // (An empty chunk in the middle, which is not the end.)
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const s of ["ab", "", "cd"]) controller.enqueue(new TextEncoder().encode(s));
+        controller.close();
+      },
+    });
+    return new Response(stream);
+  }
   if (path === "/no-location") return redirect(302, null);
   if (path === "/big") return respond("x".repeat(100));
   if (path === "/slow") {
