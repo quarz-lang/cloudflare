@@ -11,7 +11,11 @@
 //   node fetch.mjs path/to/app.mjs path/to/requests.json
 //
 // A request is `{"method", "url", "headers": [[name, value], ...],
-// "body"}`; only `url` is required. A header value is given as its bytes
+// "body"}`; only `url` is required. In place of `body`, `pieces` sends a
+// body piece by piece, 5 ms apart, which fails at a piece `null`; a drop
+// of it is printed. `hold` (ms) waits before the answer's body is read,
+// and `leave` drops it after its first piece. A body that came in several
+// pieces is printed as such, and one cut short with its error. A header value is given as its bytes
 // on the wire, one character a byte ("caf\u00c3\u00a9" for "café").
 import { registerHooks } from "node:module";
 import { readFile } from "node:fs/promises";
@@ -181,15 +185,40 @@ const env = { GREETING: "hello from env" };
 for (const r of requests) {
   const init = { method: r.method ?? "GET", headers: r.headers ?? [] };
   if (r.body !== undefined) init.body = r.body;
-  const res = await worker.fetch(workerdRequest(new Request(r.url, init)), env, ctx);
-  const body = new Uint8Array(await res.arrayBuffer());
-  // (Text when it is UTF-8, else its bytes.)
-  let printable;
-  try {
-    printable = JSON.stringify(new TextDecoder("utf-8", { fatal: true }).decode(body));
-  } catch {
-    printable = `bytes ${[...body].join(",")}`;
+  if (r.pieces !== undefined) {
+    init.duplex = "half";
+    const left = [...r.pieces];
+    init.body = new ReadableStream({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        if (left.length === 0) controller.close();
+        else if (left[0] === null) controller.error(new Error("Network connection lost."));
+        else controller.enqueue(new TextEncoder().encode(left.shift()));
+      },
+      cancel: () => console.log("  the request's body was dropped"),
+    }, { highWaterMark: 0 });
   }
+  const res = await worker.fetch(workerdRequest(new Request(r.url, init)), env, ctx);
+  // (Text when it is UTF-8, else its bytes.)
+  const shown = (bytes) => {
+    try {
+      return JSON.stringify(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    } catch {
+      return `bytes ${[...bytes].join(",")}`;
+    }
+  };
+  if (r.hold) await new Promise((resolve) => setTimeout(resolve, r.hold));
+  const pieces = [];
+  try {
+    for await (const piece of res.body ?? []) {
+      pieces.push(shown(piece));
+      if (r.leave) break;
+    }
+  } catch (e) {
+    pieces.push(`cut: ${e?.message ?? e}`);
+  }
+  if (r.leave) pieces.push("left");
+  const printable = pieces.join(" + ") || '""';
   console.log(`${r.method ?? "GET"} ${r.url}`);
   console.log(`  ${res.status}`);
   for (const [name, value] of res.headers) {

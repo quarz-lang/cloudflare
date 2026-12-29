@@ -162,12 +162,26 @@ app = HTTP.handler do |req|
     HTTP::Server::Response.stream { |w| 3.times { w.write("0123456789" * 10) } }
   when "/text-big"
     HTTP::Server::Response.text("0123456789" * 30)
-  when "/stream-stall"
+  when "/stream-pause"
+    # (Longer than write_timeout, which is not the time between writes.)
     HTTP::Server::Response.stream do |w|
       w.write("a")
-      Task.sleep(5.seconds)
+      Task.sleep(300.ms)
       w.write("b")
     end
+  when "/stream-env"
+    HTTP::Server::Response.stream { |w| w.write(Cloudflare::Workers.var("GREETING") || "none") }
+  when "/stream-bad-header"
+    res = HTTP::Server::Response.stream { |w| w.write("never") }
+    res.with(headers: HTTP::Headers.new([HTTP::Field.new("x-bad", "a\nb")]))
+  when "/pieces"
+    parts: Array[String] = []
+    req.body.each_chunk { |b| parts = parts.push(b.decode) }
+    HTTP::Server::Response.text("#{parts.inspect} size=#{req.body.size.inspect}")
+  when "/peek"
+    HTTP::Server::Response.text("first #{req.body.read_chunk.decode}")
+  when "/ignore"
+    HTTP::Server::Response.text("not read")
   when "/stream-raises"
     HTTP::Server::Response.stream do |w|
       w.write("a")

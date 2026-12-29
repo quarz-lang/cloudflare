@@ -1,0 +1,92 @@
+require "http"
+require "js"
+
+# :nodoc:
+# A JS `ReadableStream` as the body of a request: read as the handler
+# asks, cancelled when it is dropped before its end.
+class RequestSource
+  include HTTP::Body::Source
+
+  @stream: JS::Value
+  var @reader: JS::Value? = nil
+
+  def initialize(@stream: JS::Value); end
+
+  def read -> Bytes
+    reader = @reader || @stream.call("getReader")
+    @reader = reader
+    loop do
+      chunk = reader.call("read").await
+      return Bytes.new if chunk.get("done").as_bool
+      # (An empty piece would mean the end.)
+      piece = chunk.get("value").as_bytes
+      return piece unless piece.empty?
+    end
+  rescue JS::Error => e
+    # (The client is gone, say.)
+    raise HTTP::BadRequest.new("the request's body failed: #{e.message}")
+  end
+
+  def close
+    begin
+      # (Its promise caught: a rejection would be unhandled.)
+      (@reader || @stream).call("cancel").call("catch", JS.global.get("Boolean"))
+    rescue JS::Error
+      nil
+    end
+  end
+end
+
+# :nodoc:
+# The writable side of a JS `TransformStream`, whose readable side is a
+# response's body. (Not for a request's: once its response has started,
+# workerd 1.20261208.1 ends a body cut so as if it were whole.)
+class StreamSink
+  include HTTP::Content::Sink
+
+  # A piece could not be given: whoever reads the body is gone.
+  class Gone < IOError
+    def initialize(message: String)
+      # (workerd says nothing of a client that left: `undefined`.)
+      super(message == "undefined" ? "the body's reader is gone" : "the body's reader is gone: #{message}")
+    end
+  end
+
+  @writer: JS::Value
+
+  def initialize(@writer: JS::Value); end
+
+  # Returns once the piece is taken.
+  def write(data: Bytes)
+    @writer.call("write", data).await
+  rescue JS::Error => e
+    raise Gone.new(e.message)
+  end
+
+  # Writes `content` whole, each piece (and the end) within `timeout`,
+  # and ends the body. When it raises, or its task is cancelled, the body
+  # is cut, so that its reader sees a failure and no end.
+  def send(content: HTTP::Content, timeout: Duration)
+    whole = false
+    begin
+      content.send_to(self, timeout: timeout)
+      # (Only here: a [JS::Error] of the procedure's own is reported.)
+      begin
+        Task.timeout(timeout) { @writer.call("close").await }
+      rescue JS::Error => e
+        raise Gone.new(e.message)
+      end
+      whole = true
+    ensure
+      cut unless whole
+    end
+  end
+
+  private def cut
+    begin
+      @writer.call("abort", "the body was cut").call("catch", JS.global.get("Boolean"))
+    rescue JS::Error
+      nil
+    end
+  end
+end

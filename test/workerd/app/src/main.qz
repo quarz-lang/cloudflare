@@ -91,6 +91,55 @@ app = HTTP.handler do |req|
     # a request after it in the same event.
     unread = HTTP.get("http://up.test/gzip").status
     text("#{unread} #{HTTP.get("http://up.test/redirect").body.read}")
+  when "/events"
+    # A response written over 400 ms.
+    HTTP::Server::Response.stream do |w|
+      3.times do |i|
+        Task.sleep(200.ms) if i > 0
+        w.write("event #{i};")
+      end
+    end
+  when "/long"
+    # A response written for 45 s (run.sh's SLOW=1).
+    HTTP::Server::Response.stream do |w|
+      10.times do |i|
+        Task.sleep(5.seconds) if i > 0
+        w.write("#{i};")
+      end
+    end
+  when "/endless"
+    # Written until its client leaves.
+    HTTP::Server::Response.stream do |w|
+      begin
+        loop do
+          w.write("tick;")
+          Task.sleep(50.ms)
+        end
+      ensure
+        STDOUT.puts "endless ended"
+      end
+    end
+  when "/upload"
+    # A request's body as it comes.
+    size = 0
+    pieces = 0
+    req.body.each_chunk do |b|
+      size += b.size
+      pieces += 1
+    end
+    text("#{size} bytes in #{pieces > 1 ? "pieces" : "one"}")
+  when "/upload-whole"
+    text("#{req.body.read.bytesize} bytes")
+  when "/events-raise"
+    HTTP::Server::Response.stream { |w| w.write("a"); Task.sleep(20.ms); raise ArgumentError.new("odd") }
+  when "/events-js-error"
+    HTTP::Server::Response.stream do |w|
+      w.write("a")
+      Task.sleep(20.ms)
+      JS.global.get("decodeURIComponent").construct("%")
+    end
+  when "/unread"
+    text("not read")
   when "/fetch-down"
     # A connection the runtime cannot make: the `down` service is a
     # closed port.
