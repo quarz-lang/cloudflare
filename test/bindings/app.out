@@ -85,3 +85,47 @@ constraint: Cloudflare::D1::Error: D1 DB: D1_ERROR: UNIQUE constraint failed: c.
 too few parameters: Cloudflare::D1::Error: D1 DB: D1_ERROR: Wrong number of parameter bindings for SQL query. (cause JS::Error)
 BEGIN: Cloudflare::D1::Error: D1 DB: D1_ERROR: To execute a transaction, please use the state.storage.transaction() or state.storage.transactionSync() APIs instead of the SQL BEGIN TRANSACTION or SAVEPOINT statements. The JavaScript API is safer because it will automatically roll back on exceptions, and because it interacts correctly with Durable Objects' automatic atomic write coalescing. (cause JS::Error)
 NaN: ArgumentError: parameter 1 is NaN, which D1 takes for NULL
+/r2-objects 200
+missing: [nil, nil] nil
+put: "a" 5 ["text/plain", "en", "inline", "identity", "no-store"] 1900000000123 {"1" => "one", "K" => "é", "k" => ""}
+head: "a" 5 ["text/plain", "en", "inline", "identity", "no-store"] 1900000000123 {"1" => "one", "K" => "é", "k" => ""}
+get: "a" 5 ["text/plain", "en", "inline", "identity", "no-store"] 1900000000123 {"1" => "one", "K" => "é", "k" => ""} hello
+one upload: true
+ranges: 5 "he", 5 "el", 5 "lo", 5 "h", 5 "lo", 5 "lo", 5 "hello"
+bytes: b"\x00\xff"
+not UTF-8: Cloudflare::R2::Error: the object b is not UTF-8: read its bytes
+empty: 0 ""
+replaced, its metadata too: "a" 5 [nil, nil, nil, nil, nil] nil {}
+max_bytes: hello
+... over: Cloudflare::R2::Error: R2 FILES: 5 bytes to read of a, over max_bytes (4)
+... of a range: hell
+... over in a range: Cloudflare::R2::Error: R2 FILES: 4 bytes to read of a, over max_bytes (3)
+odd keys: [true, true, true, true, true, true, true]
+several tasks: true
+expiry: 0 0, 1900000000001 1900000000001
+names JS objects have: true
+delete: nil
+/r2-lists 200
+prefix: ["l/B", "l/a/1", "l/a/2", "l/b/1", "l/z"] []
+none: [] []
+metadata: "l/a/1" 5 ["t/5", nil, nil, nil, nil] nil {"k" => "l/a/1"}, "l/a/2" 5 ["t/5", nil, nil, nil, nil] nil {"k" => "l/a/2"}
+delimiter: ["l/B", "l/z"] ["l/a/", "l/b/"]
+limit: ["l/B", "l/a/1"] [] more
+delimiter pages: ["l/B", "l/a/", "l/b/", "l/z"]
+pages: ["l/B", "l/a/1", "l/a/2", "l/b/1", "l/z"]
+order: ["o/B", "o/a", "o/￮", "o/😀"] []
+/r2-refusals 200
+missing binding: Cloudflare::Workers::Error: no binding named NOPE in the deployment's configuration
+a D1 database: Cloudflare::Workers::Error: the binding DB is not an R2 bucket
+a KV namespace: Cloudflare::Workers::Error: the binding KV is not an R2 bucket
+a variable: Cloudflare::Workers::Error: the binding GREETING is not an R2 bucket
+a service: Cloudflare::Workers::Error: the binding UP is not an R2 bucket
+R2 as KV: Cloudflare::Workers::Error: the binding FILES is not a KV namespace
+R2 as D1: Cloudflare::Workers::Error: the binding FILES is not a D1 database
+a long key: Cloudflare::R2::Error: R2 FILES: put: The specified object name is not valid. (10020) (cause JS::Error)
+past the end: Cloudflare::R2::Error: R2 FILES: get: The requested range is not satisfiable (10039) (cause JS::Error)
+... over max_bytes too: Cloudflare::R2::Error: R2 FILES: get: The requested range is not satisfiable (10039) (cause JS::Error)
+a range of an empty object: Cloudflare::R2::Error: R2 FILES: get: The requested range is not satisfiable (10039) (cause JS::Error)
+large metadata: Cloudflare::R2::Error: R2 FILES: put: Your metadata headers exceed the maximum allowed metadata size. (10012) (cause JS::Error)
+... left the object: 5 "hello"
+__proto__: ArgumentError: metadata named __proto__

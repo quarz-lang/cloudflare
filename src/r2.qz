@@ -1,0 +1,359 @@
+require "js"
+
+# An R2 bucket, from [Workers.r2]:
+#
+# ```quarz no_run
+# FILES = Cloudflare::Workers.r2("FILES")
+#
+# app = HTTP.handler do |req|
+#   FILES.put("last.txt", req.path, content_type: "text/plain")
+#   found = FILES.get("logo.png")
+#   if found
+#     HTTP::Server::Response.text("#{found.bytes.size} bytes, #{found.info.content_type}")
+#   else
+#     HTTP::Server::Response.text("no logo", status: 404)
+#   end
+# end
+# Cloudflare::Workers.serve(app)
+# ```
+#
+# It holds the binding's name only and looks it up in the event being
+# served at each call, so it can sit in a constant and be shared by
+# tasks. A call outside an event, one whose binding is missing and one
+# whose binding is not an R2 bucket raise [Workers::Error].
+#
+# What the runtime refuses or fails at (a key over 1024 bytes, metadata
+# over 8192 bytes in all, a range that starts at or past the object's end)
+# raises [R2::Error] with the runtime's message.
+#
+# Bodies are whole, in memory: [#get] has a bound, and a range reads a
+# part. A call that is cancelled, or runs out of a [Task.timeout], stops
+# waiting only: what it wrote or deleted may be so afterwards.
+class R2
+  include Shareable
+
+  @name: String
+
+  # A call the runtime refused or failed at, with its message and the
+  # [JS::Error] as the cause; or an object past `max_bytes`.
+  class Error < Workers::Error
+  end
+
+  # What R2 keeps of an object beside its body. Compare [#version] to tell
+  # whether two are of one upload: `==` tells only whether they are one
+  # value of the program, here and in what holds an `Info`.
+  class Info
+    include Shareable
+
+    @key: String
+    @size: Int
+    @etag: String
+    @http_etag: String
+    @version: String
+    @uploaded: Time
+    @content_type: String?
+    @content_language: String?
+    @content_disposition: String?
+    @content_encoding: String?
+    @cache_control: String?
+    @cache_expiry: Time?
+    @metadata: Hash[String, String]
+
+    # :nodoc:
+    def initialize(@key: String, @size: Int, @etag: String, @http_etag: String,
+                   @version: String, @uploaded: Time, @content_type: String?, @content_language: String?,
+                   @content_disposition: String?, @content_encoding: String?, @cache_control: String?, @cache_expiry: Time?,
+                   @metadata: Hash[String, String]); end
+
+    # The key.
+    def key -> String = @key
+
+    # The whole object's size in bytes, where only a range was read too.
+    def size -> Int = @size
+
+    # The entity tag, without quotes.
+    def etag -> String = @etag
+
+    # The entity tag as an `ETag` header has it, quoted.
+    def http_etag -> String = @http_etag
+
+    # What tells this upload from any other of the key.
+    def version -> String = @version
+
+    # When it was written.
+    def uploaded -> Time = @uploaded
+
+    # The `Content-Type` it was written with, nil for none, as the ones
+    # below.
+    def content_type -> String? = @content_type
+
+    # The `Content-Language`.
+    def content_language -> String? = @content_language
+
+    # The `Content-Disposition`.
+    def content_disposition -> String? = @content_disposition
+
+    # The `Content-Encoding`. (The body comes as it was written: nothing
+    # decodes it.)
+    def content_encoding -> String? = @content_encoding
+
+    # The `Cache-Control`.
+    def cache_control -> String? = @cache_control
+
+    # When a cache is to drop it (`Expires`), to the millisecond.
+    def cache_expiry -> Time? = @cache_expiry
+
+    # The program's own metadata. Names that are integers come first.
+    def metadata -> Hash[String, String] = @metadata
+  end
+
+  # An object with its body ([R2#get]).
+  data Object(
+    # What R2 keeps beside the body.
+    info: Info,
+    # The body, or the part of it that was asked for.
+    bytes: Bytes
+  )
+    # The body as text; [R2::Error] when it is not UTF-8.
+    def text -> String
+      bytes.decode? || raise(Error.new("the object #{info.key} is not UTF-8: read its bytes"))
+    end
+  end
+
+  # Objects as [R2#list] gives them.
+  data Page(
+    # The objects, sorted by the UTF-8 bytes of their keys.
+    objects: Array[Info],
+    # With a `delimiter`, what the keys left out start with, up to and
+    # with the delimiter, each once.
+    prefixes: Array[String],
+    # What gives the next page, nil when this is the last.
+    cursor: String?
+  )
+  end
+
+  # :nodoc:
+  # The largest integer JS keeps apart from its neighbours.
+  MAX_SAFE = 9_007_199_254_740_991
+
+  # :nodoc:
+  # ([Workers.r2] makes one.)
+  def initialize(@name: String); end
+
+  # The binding's name.
+  def name -> String = @name
+
+  # The object at `key` with its body, nil when there is none.
+  #
+  # `range` reads a part: `0..99` the first 100 bytes, `100..` all after
+  # them, `-100..` the last 100. An end past the object's is the object's;
+  # a start at or past it, or any range of an empty object, raises [R2::Error].
+  #
+  # ## Raises
+  #
+  # [R2::Error] when there are more than `max_bytes` to read, before any
+  # is. [ArgumentError] for a range that is empty or has another negative
+  # bound, and for a negative `max_bytes`.
+  def get(key: String, *, range: Range[Int]? = nil, max_bytes: Int = 16_777_216) -> Object?
+    raise ArgumentError.new("max_bytes is negative: #{max_bytes}") if max_bytes < 0
+    part = range ? R2.part(range) : nil
+    bucket = binding
+    options = JS.object({})
+    options.set("range", JS.object(part)) if part
+    found = calling { bucket.call("get", key, options).await }
+    return nil if found.null?
+    info = info_of(found)
+    size = part ? R2.length_of(part, info.size) : info.size
+    if size > max_bytes
+      drop(found)
+      raise Error.new("R2 #{@name}: #{size} bytes to read of #{key}, over max_bytes (#{max_bytes})")
+    end
+    Object.new(info, calling { found.call("arrayBuffer").await }.as_bytes)
+  end
+
+  # What R2 keeps of the object at `key` beside its body, nil when there is
+  # none.
+  def head(key: String) -> Info?
+    found = calling { binding.call("head", key).await }
+    found.null? ? nil : info_of(found)
+  end
+
+  # Writes `value` at `key`, replacing what is there, all its metadata
+  # included, and gives what R2 keeps of it.
+  #
+  # - `content_type` and the ones after it are kept as given, for the
+  #   response that serves the object: nothing checks them.
+  # - `metadata` is the program's own.
+  #
+  # ## Raises
+  #
+  # [ArgumentError] for metadata named `__proto__` and for a `cache_expiry`
+  # before 1970, which would be lost or changed. (After 1970 it is cut to
+  # the millisecond.)
+  def put(key: String, value: String | Bytes, *, content_type: String? = nil, content_language: String? = nil,
+          content_disposition: String? = nil, content_encoding: String? = nil, cache_control: String? = nil,
+          cache_expiry: Time? = nil, metadata: Hash[String, String] = {}) -> Info
+    raise ArgumentError.new("metadata named __proto__") if metadata.key?("__proto__")
+    if cache_expiry && cache_expiry < Time.at(0)
+      raise ArgumentError.new("a cache_expiry before 1970: #{cache_expiry}")
+    end
+    bucket = binding
+    http = JS.object({})
+    http.set("contentType", content_type) if content_type
+    http.set("contentLanguage", content_language) if content_language
+    http.set("contentDisposition", content_disposition) if content_disposition
+    http.set("contentEncoding", content_encoding) if content_encoding
+    http.set("cacheControl", cache_control) if cache_control
+    if cache_expiry
+      ms = cache_expiry.to_i * 1000 + cache_expiry.nsec / 1_000_000
+      http.set("cacheExpiry", JS.global.get("Date").construct(ms))
+    end
+    custom = JS.object({})
+    metadata.each { |name, text| custom.set(name, text) }
+    options = JS.object({"httpMetadata" => http, "customMetadata" => custom})
+    info_of(calling { bucket.call("put", key, value, options).await })
+  end
+
+  # Deletes the object at `key`; nothing happens when there is none.
+  def delete(key: String) -> Void
+    calling { binding.call("delete", key).await }
+  end
+
+  # The objects whose keys start with `prefix`, at most `limit` of them
+  # and of [Page#prefixes] together: the first ones, or those after the
+  # page whose [Page#cursor] is `cursor`. A page may have fewer, with more
+  # to come: only a nil cursor says that it is the last.
+  #
+  # With a `delimiter`, a key that has it after the prefix is left out, and
+  # its start is in [Page#prefixes]: `"/"` lists as a directory does.
+  #
+  # A cursor goes with the `prefix` and the `delimiter` it was given for:
+  # with others, or when it is no cursor at all, the page may be a wrong
+  # one, or empty, without an error.
+  #
+  # Each object takes several calls into JS, which count as the Worker's
+  # CPU time: ask for no more than is needed.
+  #
+  # ```quarz no_run
+  # files = Cloudflare::Workers.r2("FILES")
+  # cursor: String? = nil
+  # loop do
+  #   page = files.list(prefix: "img/", cursor: cursor)
+  #   page.objects.each { |o| puts "#{o.key} #{o.size}" }
+  #   cursor = page.cursor
+  #   break if cursor.nil?
+  # end
+  # ```
+  #
+  # ## Raises
+  #
+  # [ArgumentError] for a `limit` that is not 1 to 1000, as R2 has it.
+  def list(*, prefix: String = "", delimiter: String? = nil, limit: Int = 1000, cursor: String? = nil) -> Page
+    raise ArgumentError.new("a limit that is not 1 to 1000: #{limit}") unless limit >= 1 && limit <= 1000
+    bucket = binding
+    options = JS.object({"prefix" => prefix, "limit" => limit,
+                         "include" => JS.array(["httpMetadata", "customMetadata"])})
+    options.set("delimiter", delimiter) if delimiter
+    options.set("cursor", cursor) if cursor
+    found = calling { bucket.call("list", options).await }
+    objects = found.get("objects")
+    prefixes = found.get("delimitedPrefixes")
+    Page.new((0...objects.get("length").as_int).map { |i| info_of(objects[i]) },
+             (0...prefixes.get("length").as_int).map { |i| prefixes[i].as_string },
+             found.get("truncated").as_bool ? found.get("cursor").as_string : nil)
+  end
+
+  # :nodoc:
+  # `range` as R2 takes it.
+  def self.part(range: Range[Int]) -> Hash[String, Int]
+    first = range.begin || 0
+    last = range.end
+    if first > MAX_SAFE || first < -MAX_SAFE || (last && last > MAX_SAFE)
+      raise ArgumentError.new("a range past 2^53 - 1: #{range}")
+    end
+    if last.nil?
+      return first < 0 ? {"suffix" => -first} : {"offset" => first}
+    end
+    raise ArgumentError.new("a range with a negative bound that is not the last bytes (-n..): #{range}") if first < 0 || last < 0
+    length = last - first + (range.exclude_end? ? 0 : 1)
+    raise ArgumentError.new("an empty range: #{range}") if length <= 0
+    {"offset" => first, "length" => length}
+  end
+
+  # :nodoc:
+  # How many bytes `part` is of an object of `size`. (R2's answer says it
+  # too, but in more than one shape.)
+  def self.length_of(part: Hash[String, Int], size: Int) -> Int
+    suffix = part["suffix"]?
+    return [suffix, size].min || 0 if suffix
+    rest = size - (part["offset"]? || 0)
+    [part["length"]? || rest, rest].min || 0
+  end
+
+  # The bucket in the event's `env`. (Known by a method no other binding
+  # has; but a service binding, a `Fetcher`, answers that it has every
+  # method, for its RPC.)
+  private def binding -> JS::Value
+    value = Workers.binding(@name)
+    unless value.typeof == "object" && !value.null? && value.get("createMultipartUpload").typeof == "function" &&
+           value.get("constructor").get("name").to_s != "Fetcher"
+      raise Workers::Error.new("the binding #{@name} is not an R2 bucket")
+    end
+    value
+  end
+
+  # Runs the block, what JS throws as [R2::Error].
+  private def calling(&: () -> JS::Value) -> JS::Value
+    begin
+      yield
+    rescue JS::Error => e
+      raise Error.new("R2 #{@name}: #{e.message}")
+    end
+  end
+
+  # Cancels the body of `found`, unread. It neither waits for that nor
+  # fails with it (`allSettled` takes what a promise rejects with).
+  private def drop(found: JS::Value) -> Void
+    begin
+      cancelled = found.get("body").call("cancel")
+      JS.global.get("Promise").call("allSettled", JS.array([cancelled]))
+    rescue JS::Error
+    end
+  end
+
+  # (What R2 types as optional is taken for empty when it is undefined: a
+  # `put` has taken effect by then.)
+  private def info_of(js: JS::Value) -> Info
+    http = members(js, "httpMetadata")
+    expiry = http.get("cacheExpiry")
+    custom = members(js, "customMetadata")
+    names = JS.global.get("Object").call("keys", custom)
+    metadata: Hash[String, String] = Hash.build do |b|
+      (0...names.get("length").as_int).each do |i|
+        name = names[i].as_string
+        b[name] = custom.get(name).as_string
+      end
+    end
+    Info.new(js.get("key").as_string, js.get("size").as_int, js.get("etag").as_string,
+             js.get("httpEtag").as_string, js.get("version").as_string, time(js.get("uploaded")),
+             text(http, "contentType"), text(http, "contentLanguage"), text(http, "contentDisposition"),
+             text(http, "contentEncoding"), text(http, "cacheControl"),
+             expiry.undefined? || expiry.null? ? nil : time(expiry), metadata)
+  end
+
+  private def members(js: JS::Value, name: String) -> JS::Value
+    value = js.get(name)
+    value.undefined? || value.null? ? JS.object({}) : value
+  end
+
+  private def text(js: JS::Value, name: String) -> String?
+    value = js.get(name)
+    value.undefined? || value.null? ? nil : value.as_string
+  end
+
+  # A JS `Date`.
+  private def time(date: JS::Value) -> Time
+    ms = date.call("getTime").as_int
+    Time.at(ms / 1000) + (ms % 1000).milliseconds
+  end
+end
