@@ -40,7 +40,7 @@ compatibility date in `test/workerd/config.capnp` move together.
 `test/bindings/run.sh` runs the program of `test/bindings/` on miniflare,
 whose simulators stand for KV: `npm ci --ignore-scripts` in
 `test/bindings` first. Its lock file's workerd is the one ci.yml pins,
-and moves with it.
+and moves with it, as does the compatibility date in its `run.mjs`.
 
 ## What to load, and when
 

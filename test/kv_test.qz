@@ -20,6 +20,23 @@ class KvTest < Test::Case
     assert_raise(ArgumentError) { NAMESPACE.put("a", "b", ttl: 60.seconds, expires_at: Time.at(0)) }
     assert_raise(ArgumentError) { NAMESPACE.put("a", "b", ttl: 60_500.ms) }
     assert_raise(ArgumentError) { NAMESPACE.put("a", "b", metadata: JSON.parse("{\"a\": [9007199254740992]}")) }
+    deep = (0...120).reduce(JSON.parse("1")) { |v, _| JSON::Value::Array.new([v]) }
+    assert_raise(ArgumentError) { NAMESPACE.put("a", "b", metadata: deep) }
+  end
+
+  def test_list_refuses
+    [0, -1, 1001].each { |n| assert_raise(ArgumentError) { NAMESPACE.list(limit: n); nil } }
+  end
+
+  def key(text: String?) -> Cloudflare::KV::Key = Cloudflare::KV::Key.new("k", nil, text)
+
+  def test_metadata_js_may_have_changed
+    assert_nil key(nil).metadata
+    assert_equal "\\ud800 \u{1f600}", key("\"\\\\ud800 \u{1f600}\"").metadata&.as_s
+    ["\"\\ud800\"", "\"a\\\\\\udfff\"", "{\"n\":9007199254740992}", "[" * 101 + "]" * 101].each do |text|
+      assert_raise(Cloudflare::KV::Error) { key(text).metadata; nil }
+      assert_equal text, key(text).metadata_text
+    end
   end
 
   def test_numbers_js_keeps_apart

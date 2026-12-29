@@ -123,8 +123,10 @@ module Workers
   def self.var(name: String) -> String?
     value = env.get(name)
     return nil if value.undefined?
-    raise Error.new("#{name} is not a variable with text") unless value.typeof == "string"
-    value.as_string
+    return value.as_string if value.typeof == "string"
+    # (`constructor` and the like: what every JS object has.)
+    return nil if value == JS.global.get("Object").get("prototype").get(name)
+    raise Error.new("#{name} is not a variable with text")
   end
 
   # The KV namespace bound as `name` in the deployment's configuration.

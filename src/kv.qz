@@ -22,8 +22,11 @@ require "json"
 # a `ttl` under 60 seconds, a write to one key more often than once a
 # second) raises [KV::Error] with the runtime's message.
 #
-# KV is eventually consistent: a read may give a value replaced up to a
-# minute ago, or none for one just written elsewhere.
+# KV is eventually consistent: a read may give a value replaced a minute
+# ago or more, or none for one just written elsewhere.
+#
+# Metadata goes through JS, which has one kind of number: `1.0` comes back
+# as `1`, and an object's members with integers for names come first.
 class KV
   include Shareable
 
@@ -38,11 +41,17 @@ class KV
   data Entry(
     # The value.
     bytes: Bytes,
-    # The metadata it was written with, nil for none.
-    metadata: JSON::Value?
+    # The metadata as the JSON text JS gives for it, nil for none.
+    metadata_text: String?
   )
     # The value as text; [KV::Error] when it is not UTF-8.
     def text -> String = KV.decode(bytes)
+
+    # The metadata it was written with, nil for none. [KV::Error] when JS
+    # may have changed it (a number past 2^53 - 1 either way, text that is
+    # not valid Unicode) or it nests over 100 deep: [#metadata_text] gives
+    # it as it is.
+    def metadata -> JSON::Value? = KV.metadata_of(metadata_text)
   end
 
   # A key as [KV#list] gives it.
@@ -51,9 +60,12 @@ class KV
     name: String,
     # When it expires, nil for never.
     expires_at: Time?,
-    # The metadata it was written with, nil for none.
-    metadata: JSON::Value?
+    # The metadata as the JSON text JS gives for it, nil for none.
+    metadata_text: String?
   )
+    # The metadata it was written with, as [Entry#metadata]: what one key
+    # cannot give does not stop a listing.
+    def metadata -> JSON::Value? = KV.metadata_of(metadata_text)
   end
 
   # Keys as [KV#list] gives them.
@@ -96,12 +108,10 @@ class KV
   end
 
   # The value of `key` and its metadata, nil when there is none.
-  # [KV::Error] for metadata with a number past 2^53 - 1 either way,
-  # which JS may have rounded.
   def get_with_metadata(key: String) -> Entry?
     found = calling { binding.call("getWithMetadata", key, "arrayBuffer").await }
     value = found.get("value")
-    value.null? ? nil : Entry.new(value.as_bytes, metadata_of(found.get("metadata")))
+    value.null? ? nil : Entry.new(value.as_bytes, json_text(found.get("metadata")))
   end
 
   # Writes `value` under `key`, replacing what is there, its metadata and
@@ -117,18 +127,23 @@ class KV
   #
   # [ArgumentError] for both `ttl` and `expires_at`, for a `ttl` that is
   # not whole seconds, and for metadata with a number past 2^53 - 1 either
-  # way, which JS could round.
+  # way, which JS could round, or that nests over 100 deep.
   def put(key: String, value: String | Bytes, *, ttl: Duration? = nil, expires_at: Time? = nil,
           metadata: JSON::Value? = nil) -> Void
     raise ArgumentError.new("both ttl and expires_at") if ttl && expires_at
     seconds = ttl ? ttl.to_f.to_i : nil
     raise ArgumentError.new("a ttl that is not whole seconds: #{ttl}") if seconds && ttl != seconds.seconds
     raise ArgumentError.new("metadata with #{UNSAFE}") if metadata && !KV.safe?(metadata)
+    text = begin
+      metadata ? JSON.generate(metadata) : nil
+    rescue JSON::GeneratorError => e
+      raise ArgumentError.new("metadata: #{e.message}")
+    end
     kv = binding
     options = JS.object({})
     options.set("expirationTtl", seconds) if seconds
     options.set("expiration", expires_at.to_i) if expires_at
-    options.set("metadata", JS.parse(JSON.generate(metadata))) if metadata
+    options.set("metadata", JS.parse(text)) if text
     calling { kv.call("put", key, value, options).await }
   end
 
@@ -137,8 +152,7 @@ class KV
     calling { binding.call("delete", key).await }
   end
 
-  # The keys that start with `prefix`, at most `limit` of them (KV takes
-  # up to 1000): the first ones, or those after the page whose
+  # The keys that start with `prefix`, at most `limit` of them: the first ones, or those after the page whose
   # [Page#cursor] is `cursor`.
   #
   # ```quarz no_run
@@ -154,9 +168,9 @@ class KV
   #
   # ## Raises
   #
-  # [KV::Error] for metadata with a number past 2^53 - 1 either way, as
-  # [#get_with_metadata].
+  # [ArgumentError] for a `limit` that is not 1 to 1000, as KV has it.
   def list(*, prefix: String = "", limit: Int = 1000, cursor: String? = nil) -> Page
+    raise ArgumentError.new("a limit that is not 1 to 1000: #{limit}") unless limit >= 1 && limit <= 1000
     kv = binding
     options = JS.object({"prefix" => prefix, "limit" => limit})
     options.set("cursor", cursor) if cursor
@@ -166,7 +180,7 @@ class KV
       key = keys[i]
       at = key.get("expiration")
       Key.new(key.get("name").as_string, at.undefined? || at.null? ? nil : Time.at(at.as_int),
-              metadata_of(key.get("metadata")))
+              json_text(key.get("metadata")))
     end
     Page.new(made, found.get("list_complete").as_bool ? nil : found.get("cursor").as_string)
   end
@@ -178,6 +192,25 @@ class KV
   # `bytes` as text.
   def self.decode(bytes: Bytes) -> String
     bytes.decode? || raise(Error.new("the value is not UTF-8: read it with get_bytes"))
+  end
+
+  # :nodoc:
+  # A lone surrogate in what JS's `JSON.stringify` gives: the only `\ud...`
+  # it writes as an escape.
+  LONE_SURROGATE = /(?:\A|[^\\])(?:\\\\)*\\ud[89a-f][0-9a-f]{2}/
+
+  # :nodoc:
+  # The metadata `text` holds, nil for none.
+  def self.metadata_of(text: String?) -> JSON::Value?
+    return nil if text.nil?
+    raise Error.new("metadata with text that is not valid Unicode") if text.match?(LONE_SURROGATE)
+    value = begin
+      JSON.parse(text)
+    rescue JSON::ParseError => e
+      raise Error.new("metadata: #{e.message}")
+    end
+    raise Error.new("metadata with #{UNSAFE}") unless safe?(value)
+    value
   end
 
   # :nodoc:
@@ -202,7 +235,7 @@ class KV
   # every method, for its RPC.)
   private def binding -> JS::Value
     value = Workers.binding(@name)
-    unless value.typeof == "object" && value.get("getWithMetadata").typeof == "function" &&
+    unless value.typeof == "object" && !value.null? && value.get("getWithMetadata").typeof == "function" &&
            value.get("constructor").get("name").to_s != "Fetcher"
       raise Workers::Error.new("the binding #{@name} is not a KV namespace")
     end
@@ -219,10 +252,7 @@ class KV
   end
 
   # Metadata as KV gives it (a JS value, null or undefined for none).
-  private def metadata_of(js: JS::Value) -> JSON::Value?
-    return nil if js.null? || js.undefined?
-    value = JSON.parse(JS.stringify(js))
-    raise Error.new("KV #{@name}: metadata with #{UNSAFE}") unless KV.safe?(value)
-    value
+  private def json_text(js: JS::Value) -> String?
+    js.null? || js.undefined? ? nil : JS.stringify(js)
   end
 end

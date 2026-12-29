@@ -21,7 +21,7 @@ const mf = new Miniflare(convertV4MiniflareOptions({
         { type: "CompiledWasm", path: "app.wasm", contents: readFileSync(glue.replace(/\.mjs$/, ".wasm")) },
       ],
       compatibilityDate,
-      bindings: { GREETING: "hello", EMPTY: "", OBJ: { a: 1 } },
+      bindings: { GREETING: "hello", EMPTY: "", OBJ: { a: 1 }, NUL: null },
       kvNamespaces: ["KV"],
       serviceBindings: { UP: "up" },
     },
@@ -35,7 +35,9 @@ const mf = new Miniflare(convertV4MiniflareOptions({
 }));
 try {
   // (Written by another program: metadata this cog would not write.)
-  await (await mf.getKVNamespace("KV", "main")).put("raw", "v", { metadata: { n: 9007199254740992 } });
+  const kv = await mf.getKVNamespace("KV", "main");
+  await kv.put("raw", "v", { metadata: { n: 9007199254740992 } });
+  await kv.put("raw/z", "v", { metadata: 1 });
   for (const route of ["/vars", "/values", "/lists", "/refusals"]) {
     const res = await mf.dispatchFetch(`http://app.test${route}`);
     console.log(`${route} ${res.status}`);
